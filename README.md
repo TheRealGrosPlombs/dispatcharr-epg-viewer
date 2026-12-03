@@ -78,12 +78,17 @@ block (or its `.env`). Prefer a file over long command lines: copy `.env.example
 
 Settings files are read in this order, and a key that is already set is never overwritten:
 
-1. real environment variables (`docker run -e`, compose `environment:`, systemd `EnvironmentFile=`)
+1. real environment variables (`docker run -e`, compose `environment:`, systemd `Environment=`)
 2. `.env` next to `server.js`
-3. `/etc/epg-viewer.env` — still read, so older installs that pass it in keep working unchanged
+3. `epg-viewer.env` next to `server.js` — same folder, non-hidden name, for installs that keep it there
+4. `/etc/epg-viewer.env` — still read, so older installs keep working unchanged
 
 `ENV_FILE=/one.env,/two.env` replaces that list. At startup the log names each file it read and how
-many values came from it, e.g. `Settings files: /app/.env (4 values)`.
+many values came from it, e.g. `Settings files: /opt/dispatcharr-epg-viewer/epg-viewer.env (4 values)`,
+and `GET /api/now` repeats that (file names and counts only, never values).
+
+Only one instance of a key is used: the first one seen wins, so delete a blank `KEY=` line you no
+longer want rather than adding a second one below it.
 
 Notes:
 

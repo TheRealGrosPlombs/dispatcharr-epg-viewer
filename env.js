@@ -1,9 +1,11 @@
 // Settings files, read once at startup before anything else looks at process.env.
 //
 // Order of precedence (highest first):
-//   1. real environment variables  (docker -e, compose `environment:`)
-//   2. the files below, in order    (.env next to server.js, then /etc/epg-viewer.env)
-// Keys already set are never overwritten, so a value in .env beats one left in /etc/epg-viewer.env.
+//   1. real environment variables  (docker -e, compose `environment:`, systemd Environment=)
+//   2. the files below, in order    (.env next to server.js, epg-viewer.env next to server.js,
+//                                    then /etc/epg-viewer.env)
+// Keys already set are never overwritten, so a value in .env beats one left in epg-viewer.env,
+// which beats one left in /etc/epg-viewer.env.
 // ENV_FILE=/one.env,/two.env replaces the list entirely.
 //
 // Format: KEY=value, optional quotes, `#` comments. No expansion, no dependencies.
@@ -12,7 +14,11 @@
 const fs = require('fs');
 const path = require('path');
 
-const DEFAULT_FILES = [path.join(__dirname, '.env'), '/etc/epg-viewer.env'];
+const DEFAULT_FILES = [
+  path.join(__dirname, '.env'),            // hidden, conventional
+  path.join(__dirname, 'epg-viewer.env'),  // same folder, non-hidden, for installs that keep it here
+  '/etc/epg-viewer.env',                   // older installs
+];
 const files = (process.env.ENV_FILE || '')
   .split(',')
   .map(s => s.trim())
