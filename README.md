@@ -74,8 +74,16 @@ docker run -d --name epg-viewer --network host -v epg-viewer-data:/data   -e EPG
 
 Since it runs in the Dispatcharr container, the same settings go in that container's `environment:`
 block (or its `.env`). Prefer a file over long command lines: copy `.env.example` to `.env` next to
-`server.js` and fill it in. `.env` is git-ignored, real environment variables always win over it,
-and `ENV_FILE=/path/to/file` loads a different one.
+`server.js` and fill it in. `.env` is git-ignored.
+
+Settings files are read in this order, and a key that is already set is never overwritten:
+
+1. real environment variables (`docker run -e`, compose `environment:`, systemd `EnvironmentFile=`)
+2. `.env` next to `server.js`
+3. `/etc/epg-viewer.env` — still read, so older installs that pass it in keep working unchanged
+
+`ENV_FILE=/one.env,/two.env` replaces that list. At startup the log names each file it read and how
+many values came from it, e.g. `Settings files: /app/.env (4 values)`.
 
 Notes:
 
@@ -106,6 +114,6 @@ Notes:
 | `MQTT_CLIENT_ID` | `epgviewer-<pid>` | Only needed with several instances |
 | `NOW_PLAYING_TICK_MS` | `30000` | How often "now"/"next" are re-checked for programme rollovers |
 | `EPG_CACHE_MS` | `600000` | How long the server-side parsed guide is cached |
-| `ENV_FILE` | `./.env` | Alternative settings file loaded at startup |
+| `ENV_FILE` | not set | Comma-separated list of settings files, replacing the default `.env` + `/etc/epg-viewer.env` |
 
 Do not expose this server to the internet: anyone who can reach it can change channels on your paired TVs.
