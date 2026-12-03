@@ -3,7 +3,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-require('./env');                 // loads .env (if any) before anything reads process.env
+const settings = require('./env'); // loads settings files before anything reads process.env
 const remote = require('./remote');
 const dispatcharr = require('./dispatcharr');
 const nowplaying = require('./nowplaying');
@@ -41,6 +41,7 @@ function readJson(req) {
   });
 }
 const json = (res, code, obj) => send(res, code, JSON.stringify(obj), 'application/json');
+const cfgUrl = () => (process.env.MQTT_URL || '').trim();
 
 // /api/tvs...  -- list AerioTV boxes, pair, rename, and play a channel on one.
 async function handleTvs(req, res, u) {
@@ -85,11 +86,21 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (u.pathname === '/api/now') {
-    // Debug / integration helper: what the viewer currently believes each box is playing.
+    // Debug / integration helper: what the viewer currently believes each box is playing,
+    // plus which settings files were read (names and value counts only, never values).
     const id = u.searchParams.get('tv');
     const state = nowplaying.snapshot(id || undefined);
-    return json(res, 200, { mqtt: nowplaying.enabled(), now: state,
-                            tvs: remote.listTvs().map(t => ({ id: t.id, name: t.name, nowPlaying: t.nowPlaying })) });
+    return json(res, 200, {
+      mqtt: nowplaying.enabled(),
+      settings: {
+        tried: settings.candidates,
+        read: settings.loaded,
+        errors: settings.errors,
+        mqttUrlSet: !!cfgUrl(),
+      },
+      now: state,
+      tvs: remote.listTvs().map(t => ({ id: t.id, name: t.name, nowPlaying: t.nowPlaying })),
+    });
   }
 
   if (u.pathname === '/api/epg') {
