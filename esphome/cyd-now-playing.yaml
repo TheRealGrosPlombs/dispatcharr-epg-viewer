@@ -1,0 +1,270 @@
+# Cheap Yellow Display (ESP32-2432S028R) wall panel for the EPG viewer's now-playing state.
+# Reference draft - merge into the existing ESPectre Bureau config, keeping your own blocks.
+#
+# The backlight is a single GPIO (21), so it can be either a switch or a PWM light, not both:
+# replace the old `display_power` switch with the light + template switch pair below and your
+# on_boot `switch.turn_on: display_power` keeps working unchanged.
+#
+# Data comes straight from the viewer over MQTT (retained JSON), so the panel stays correct even
+# if Home Assistant is down. Get the exact topic from the viewer rather than deriving it:
+#   curl -s http://<viewer>:7421/api/now | python3 -m json.tool
+#   -> tvs[].state_topic   (e.g. epgviewer/2973eea4/state)
+# The key is the box's stable id (mdns txt `id`), not its friendly name.
+
+substitutions:
+  device_name: espectre-bureau
+  friendly_name: ESPectre Bureau
+  tv_key: 2973eea4
+  state_topic: epgviewer/${tv_key}/state
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: 600
+    then:
+      - switch.turn_on: display_power
+
+esp32:
+  variant: esp32
+  board: esp32dev
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "64"
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: "ll+LP4d80wUPmYcoKyytcuxEkL/PqsyCV1967WWOcYU="
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "${device_name} fallback"
+    password: !secret ap_password
+
+captive_portal:
+
+# Same broker Home Assistant uses. The viewer currently connects anonymously, so if your broker
+# allows that, drop the username/password lines entirely.
+mqtt:
+  broker: !secret mqtt_broker
+  username: !secret mqtt_user
+  password: !secret mqtt_pass
+  id: mqtt_client
+  discovery: false          # HA already gets the viewer's entities from the viewer's own discovery
+  on_json_message:
+    - topic: ${state_topic}
+      then:
+        - lambda: |-
+            auto field = [&](const char *a, const char *b) -> std::string {
+              JsonVariant v = b ? x[a][b] : x[a];
+              return v.is<const char *>() ? std::string(v.as<const char *>()) : std::string();
+            };
+            id(g_channel)  = field("channel", "name");
+            id(g_title)    = field("now", "title");
+            id(g_desc)     = field("now", "description");
+            if (id(g_desc).empty()) id(g_desc) = field("now", "sub");
+            id(g_next)     = field("next", "title");
+            id(g_number)   = x["channel"]["number"].is<int>() ? x["channel"]["number"].as<int>() : -1;
+            id(g_progress) = x["now"]["progress"].is<int>() ? x["now"]["progress"].as<int>() : 0;
+            id(g_duration) = x["now"]["duration"].is<int>() ? x["now"]["duration"].as<int>() : 0;
+            id(g_playing)  = x["playing"].is<bool>() ? x["playing"].as<bool>() : true;
+            id(g_ready)    = !id(g_title).empty();
+            id(g_t0)       = millis();
+        - component.update: tft
+
+# Wall clock in the corner (time comes from Home Assistant, so no timezone config needed here).
+time:
+  - platform: homeassistant
+    id: ha_time
+
+# ---------- hardware: your buses and backlight ----------
+spi:
+  - id: tft_spi
+    clk_pin: GPIO14
+    mosi_pin: GPIO13
+    miso_pin: GPIO12
+    data_rate: 40MHz
+  - id: touch_spi
+    clk_pin: GPIO25
+    mosi_pin: GPIO32
+    miso_pin: GPIO39
+
+output:
+  - platform: ledc
+    pin: GPIO21
+    id: backlight_pwm
+    frequency: 2000Hz
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: Display Backlight
+    output: backlight_pwm
+    restore_mode: RESTORE_DEFAULT_ON   # dim level survives reboots, backlight comes back on
+    default_transition_length: 0s
+    gamma_correct: 1.0                 # PWM is linear: 50% in HA is roughly half the light
+
+switch:
+  - platform: template
+    id: display_power
+    name: Display
+    optimistic: true
+    restore_mode: ALWAYS_ON
+    turn_on_action:
+      - light.turn_on: backlight
+    turn_off_action:
+      - light.turn_off: backlight
+
+# ---------- palette: low-key, one muted accent ----------
+color:
+  - { id: c_bg,     hex: "0E1116" }   # near-black, faintly blue
+  - { id: c_text,   hex: "E7EBF0" }   # off-white, never pure white
+  - { id: c_dim,    hex: "8A94A3" }   # secondary text
+  - { id: c_faint,  hex: "5A6472" }   # labels
+  - { id: c_rule,   hex: "232A33" }   # hairlines
+  - { id: c_track,  hex: "1A222B" }   # progress track
+  - { id: c_accent, hex: "6FBFA8" }   # muted sage - the only colour with any pop
+
+font:
+  - file: "fonts/Arimo-Regular.ttf"
+    id: f12
+    size: 12
+    glyphs: &glyphs " !\"%&'()*+,-./:;°0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÀÂÄÇÉÈÊËÎÏÔÖÙÛÜàâäçéèêëîïôöùûüÿ«»–’…"
+  - file: "fonts/Arimo-Regular.ttf"
+    id: f16
+    size: 16
+    glyphs: *glyphs
+  - file: "fonts/Arimo-Regular.ttf"
+    id: f20
+    size: 20
+    glyphs: *glyphs
+  - file: "fonts/Arimo-Regular.ttf"
+    id: f24
+    size: 24
+    glyphs: *glyphs
+
+globals:
+  - id: g_channel
+    type: std::string
+  - id: g_title
+    type: std::string
+  - id: g_desc
+    type: std::string
+  - id: g_next
+    type: std::string
+  - id: g_number
+    type: int
+    initial_value: "-1"
+  - id: g_progress
+    type: int
+    initial_value: "0"
+  - id: g_duration
+    type: int
+    initial_value: "0"
+  - id: g_playing
+    type: bool
+    initial_value: "true"
+  - id: g_ready
+    type: bool
+    initial_value: "false"
+  - id: g_t0
+    type: uint32_t
+    initial_value: "0"
+
+# ---------- panel ----------
+display:
+  - platform: ili9xxx
+    id: tft
+    model: ili9341
+    spi_id: tft_spi
+    cs_pin: GPIO15
+    dc_pin: GPIO2
+    rotation: 90
+    invert_colors: false        # flip to true if a clone shows a negative image
+    auto_clear_enabled: false
+    update_interval: 60s        # fallback only: MQTT messages and the 1 s tick drive real updates
+    lambda: |-
+      const int W = it.get_width(), H = it.get_height();
+
+      // Truncate to a byte budget without cutting a UTF-8 character in half.
+      auto clip = [](std::string s, size_t n) {
+        if (s.size() <= n) return s;
+        s.resize(n);
+        while (!s.empty() && (s.back() & 0xC0) == 0x80) s.pop_back();
+        return s;
+      };
+
+      it.fill(id(c_bg));
+
+      if (id(ha_time).now().is_valid()) {
+        it.strftime(W - 10, H - 30, id(f20), id(c_faint), TextAlign::TOP_RIGHT, "%H:%M", id(ha_time).now());
+      }
+
+      if (!id(g_ready)) {
+        it.print(10, 96, id(f16), id(c_faint), TextAlign::TOP_LEFT, "Waiting for the guide…");
+        return;
+      }
+
+      // Progress ticks forward locally between messages, so the bar moves like a clock.
+      float prog = id(g_progress);
+      if (id(g_playing) && id(g_duration) > 0) {
+        float elapsed = (millis() - id(g_t0)) / 1000.0f;
+        prog += elapsed / id(g_duration) * 100.0f;
+        if (prog > 100.0f) prog = 100.0f;
+      }
+      int mins_left = 0;
+      if (id(g_duration) > 0) {
+        mins_left = (int)(id(g_duration) * (100.0f - prog) / 100.0f / 60.0f + 0.5f);
+      }
+
+      // ---- header: channel left, number right ----
+      it.print(10, 6, id(f20), id(c_text), TextAlign::TOP_LEFT, clip(id(g_channel), 22).c_str());
+      if (id(g_number) >= 0) {
+        char num[16];
+        snprintf(num, sizeof(num), "CH %d", id(g_number));
+        it.print(W - 10, 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, num);
+      }
+      it.line(0, 34, W - 1, 34, id(c_rule));
+
+      // ---- now playing ----
+      it.filled_circle(12, 45, 3, id(g_playing) ? id(c_accent) : id(c_faint));
+      it.print(21, 38, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NOW");
+      it.print(10, 54, id(f24), id(c_text), TextAlign::TOP_LEFT, clip(id(g_title), 24).c_str());
+      it.print(10, 84, id(f16), id(c_dim), TextAlign::TOP_LEFT, clip(id(g_desc), 38).c_str());
+
+      // ---- progress ----
+      const int bx = 10, by = 112, bw = W - 20, bh = 6;
+      it.filled_rectangle(bx, by, bw, bh, id(c_track));
+      it.filled_rectangle(bx, by, (int)(bw * prog / 100.0f + 0.5f), bh, id(c_accent));
+      if (id(g_duration) > 0) {
+        char left[32];
+        snprintf(left, sizeof(left), "%d min left", mins_left);
+        it.print(bx, by + 12, id(f12), id(c_dim), TextAlign::TOP_LEFT, left);
+      }
+      {
+        char pct[8];
+        snprintf(pct, sizeof(pct), "%d%%", (int)(prog + 0.5f));
+        it.print(bx + bw, by + 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, pct);
+      }
+
+      // ---- next up ----
+      it.line(10, 160, W - 10, 160, id(c_rule));
+      it.print(10, 168, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NEXT");
+      if (!id(g_next).empty()) {
+        it.print(10, 184, id(f16), id(c_dim), TextAlign::TOP_LEFT, clip(id(g_next), 40).c_str());
+      }
+
+# Redraw once a second so the progress bar and the clock stay live.
+interval:
+  - interval: 1s
+    then:
+      - component.update: tft

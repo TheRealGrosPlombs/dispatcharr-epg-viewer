@@ -101,6 +101,13 @@ Notes:
 - Topics: `epgviewer/<box>/state` (JSON), `epgviewer/<box>/availability`, `epgviewer/availability`.
 - `GET /api/now` shows the same state as plain JSON, handy for checking before HA is involved.
 
+## Wall display (Cheap Yellow Display)
+
+`esphome/cyd-now-playing.yaml` is a reference ESPHome config for an ESP32-2432S028R ("Cheap Yellow
+Display"): channel, now playing with a live progress bar, next up and a clock, all from the retained
+`epgviewer/<tv id>/state` topic, plus a dimmable backlight whose level survives a reboot.
+`GET /api/now` prints the exact `state_topic` for each box.
+
 ## Settings
 
 | Variable | Default | Purpose |

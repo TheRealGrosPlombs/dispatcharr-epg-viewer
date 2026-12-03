@@ -99,7 +99,17 @@ const server = http.createServer(async (req, res) => {
         mqttUrlSet: !!cfgUrl(),
       },
       now: state,
-      tvs: remote.listTvs().map(t => ({ id: t.id, name: t.name, nowPlaying: t.nowPlaying })),
+      // The MQTT key comes from the box's stable id (mdns txt id, or a MANUAL_TVS name), never
+      // from the friendly name - so publish the exact topic here rather than let callers guess.
+      tvs: remote.listTvs().map(t => ({
+        id: t.id,
+        name: t.name,
+        nowPlaying: t.nowPlaying,
+        state_topic: mqttHub.stateTopic(t),
+        availability_topic: mqttHub.tvAvailTopic(t),
+        entities: Object.fromEntries(['channel', 'now', 'next'].map(s =>
+          [s, `sensor.epgviewer_${mqttHub.key(t.id)}_${s}`.toLowerCase()])),
+      })),
     });
   }
 
