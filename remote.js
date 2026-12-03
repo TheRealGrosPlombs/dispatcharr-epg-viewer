@@ -31,6 +31,53 @@ function saveState() {
 
 // ---------- discovery ----------
 const tvs = new Map(); // id -> { id, serviceName, host, port, seen }
+
+// ---------- what each box is playing ----------
+// AerioTV pushes a now-playing frame whenever its channel changes, whether the change came from
+// us (setChannel) or from the TV's own remote. We keep the latest per box so the MQTT publisher
+// and the HTTP API can answer "what is on that TV right now?".
+const nowPlaying = new Map();   // tv id -> { tvId, channelId, channelName, source, at }
+const npListeners = [];
+let loggedRaw = false;
+
+const onNowPlaying = cb => { npListeners.push(cb); };
+
+function setNowPlaying(tvId, patch) {
+  const prev = nowPlaying.get(tvId) || {};
+  const next = { ...prev, ...patch, tvId, at: Date.now() };
+  // Ignore repeats (the TV echoes our own setChannel back as a push).
+  if (prev.channelId === next.channelId && prev.channelName === next.channelName) { nowPlaying.set(tvId, next); return next; }
+  nowPlaying.set(tvId, next);
+  for (const cb of [...npListeners]) { try { cb(tvId, next); } catch (e) { console.error('now-playing listener failed:', e.message); } }
+  return next;
+}
+
+const getNowPlaying = tvId => nowPlaying.get(tvId) || null;
+
+// The pushed frame's exact shape varies between AerioTV builds, so accept the plausible ones:
+//   {"t":"nowPlaying","channelId":"disp:<uuid>","name":"BBC One"}
+//   {"nowPlaying":{...}}  /  {"nowPlaying":"disp:<uuid>"}  /  hello.nowPlaying
+// The first such frame after a restart is logged once, so the real shape is easy to confirm.
+function nowPlayingFrom(msg) {
+  const src = (msg.t === 'nowPlaying' || msg.t === 'now_playing') ? msg
+    : (msg.nowPlaying && typeof msg.nowPlaying === 'object') ? msg.nowPlaying : null;
+  let channelId = '', channelName = '';
+  if (src) {
+    channelId = src.channelId || src.id || src.channel || src.uuid || '';
+    channelName = src.name || src.channelName || src.title || src.channel_name || '';
+  } else if (typeof msg.nowPlaying === 'string') {
+    const s = msg.nowPlaying.trim();
+    if (/^disp:/i.test(s) || /^[0-9a-f-]{36}$/i.test(s)) channelId = s; else channelName = s;
+  }
+  if (!channelId && !channelName) return null;
+  if (!loggedRaw) {
+    loggedRaw = true;
+    console.log('AerioTV now-playing frame:', JSON.stringify(msg).slice(0, 300));
+  }
+  return { channelId: String(channelId || ''), channelName: String(channelName || ''), source: 'tv' };
+}
+
+// ---------- mDNS ----------
 let bonjour = null;
 function startDiscovery() {
   // Fallback when mDNS can't reach us (e.g. Docker without host networking): MANUAL_TVS="Bedroom=192.168.0.50:41234,..."
@@ -65,6 +112,7 @@ function listTvs() {
     deviceName: t.serviceName,
     paired: !!state.tokens[t.id],
     address: `${t.host}:${t.port}`,
+    nowPlaying: nowPlaying.get(t.id) || null,
   })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -88,6 +136,10 @@ function connect(tv) {
     sock.on('message', data => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
       if (msg.t === 'hello') conn.hello = msg;
+      if (msg.t !== 'hello') { const np = nowPlayingFrom(msg); if (np) setNowPlaying(tv.id, np); }
+      else if (conn.hello && conn.hello.nowPlaying) {
+        const np = nowPlayingFrom(conn.hello); if (np) setNowPlaying(tv.id, np);
+      }
       for (const w of [...conn.waiters]) if (w.match(msg)) { conn.waiters.splice(conn.waiters.indexOf(w), 1); w.resolve(msg); }
       if (msg.t === 'hello' && !done) { done = true; resolve(conn); }
     });
@@ -135,11 +187,20 @@ async function authedConn(tv) {
   return conn;
 }
 
-async function play(tvId, appChannelId) {
+async function play(tvId, appChannelId, info) {
   const tv = tvs.get(tvId);
   if (!tv) throw Object.assign(new Error('TV not found on the network.'), { status: 404 });
   const conn = await authedConn(tv);
   sendJson(conn, { cmd: 'setChannel', channelId: appChannelId });
+  // Record it here as well: the TV's own push confirms it a moment later, but this keeps the
+  // state correct even if a build does not push while it is busy tuning.
+  setNowPlaying(tvId, {
+    channelId: appChannelId,
+    channelName: (info && info.name) || '',
+    number: info && info.number !== undefined ? info.number : null,
+    xmltvId: (info && info.xmltvId) || '',
+    source: 'remote',
+  });
   return { nowPlayingBefore: conn.hello && conn.hello.nowPlaying || '' };
 }
 
@@ -181,4 +242,7 @@ function unpair(tvId) {
   const c = pool.get(tvId); if (c) { pool.delete(tvId); close(c); }
 }
 
-module.exports = { startDiscovery, listTvs, setName, play, pairStart, pairConfirm, unpair };
+module.exports = {
+  startDiscovery, listTvs, setName, play, pairStart, pairConfirm, unpair,
+  getNowPlaying, setNowPlaying, onNowPlaying,
+};

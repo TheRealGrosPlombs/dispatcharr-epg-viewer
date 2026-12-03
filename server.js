@@ -3,8 +3,11 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+require('./env');                 // loads .env (if any) before anything reads process.env
 const remote = require('./remote');
 const dispatcharr = require('./dispatcharr');
+const nowplaying = require('./nowplaying');
+const mqttHub = require('./mqtt');
 
 const PORT = parseInt(process.env.PORT || '7421', 10);
 const DEFAULT_EPG_URL = process.env.EPG_URL || '';
@@ -44,7 +47,8 @@ async function handleTvs(req, res, u) {
   const parts = u.pathname.split('/').filter(Boolean); // ['api','tvs',':id',action]
   try {
     if (parts.length === 2 && req.method === 'GET') {
-      return json(res, 200, { tvs: remote.listTvs(), playEnabled: dispatcharr.configured() });
+      return json(res, 200, { tvs: remote.listTvs(), playEnabled: dispatcharr.configured(),
+                              mqttEnabled: nowplaying.enabled() });
     }
     const id = decodeURIComponent(parts[2] || '');
     const action = parts[3];
@@ -57,7 +61,8 @@ async function handleTvs(req, res, u) {
     if (action === 'play') {
       const hit = await dispatcharr.resolve(body.channelId, body.name);
       if (!hit) return json(res, 404, { error: `Could not match "${body.name || body.channelId}" to a Dispatcharr channel.` });
-      await remote.play(id, hit.channelId);
+      await remote.play(id, hit.channelId, hit);
+      nowplaying.refresh(id).catch(e => console.error('HA publish failed:', e.message));
       return json(res, 200, { ok: true, channel: hit.name });
     }
     return send(res, 404, 'Not found');
@@ -77,6 +82,14 @@ const server = http.createServer(async (req, res) => {
 
   if (u.pathname === '/api/config') {
     return send(res, 200, JSON.stringify({ defaultUrl: DEFAULT_EPG_URL }), 'application/json');
+  }
+
+  if (u.pathname === '/api/now') {
+    // Debug / integration helper: what the viewer currently believes each box is playing.
+    const id = u.searchParams.get('tv');
+    const state = nowplaying.snapshot(id || undefined);
+    return json(res, 200, { mqtt: nowplaying.enabled(), now: state,
+                            tvs: remote.listTvs().map(t => ({ id: t.id, name: t.name, nowPlaying: t.nowPlaying })) });
   }
 
   if (u.pathname === '/api/epg') {
@@ -101,8 +114,14 @@ const server = http.createServer(async (req, res) => {
 });
 
 remote.startDiscovery();
+nowplaying.start();
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`EPG viewer running on http://0.0.0.0:${PORT}`);
   if (DEFAULT_EPG_URL) console.log(`Default EPG URL: ${DEFAULT_EPG_URL}`);
   console.log(dispatcharr.configured() ? 'Remote play: enabled' : 'Remote play: set DISPATCHARR_API_KEY (and DISPATCHARR_URL) to enable');
 });
+
+// Say goodbye to Home Assistant so the entities show unavailable while we are down.
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => { try { mqttHub.stop(); } catch {} process.exit(0); });
+}

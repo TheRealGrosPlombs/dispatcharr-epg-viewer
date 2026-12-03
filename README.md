@@ -8,11 +8,12 @@ A small browser-based viewer for the XMLTV guide that [Dispatcharr](https://gith
 - Multi-word search (all words must match), highlighted results; tap a result to jump to it in the guide
 - Works on PC, Android and iPad browsers on your local network
 - **Remote play:** send a channel to an [AerioTV](https://github.com/jonzey231/AerioTV-Android) box on your network with one click (see below)
+- **Home Assistant:** publishes what each box is playing (channel, now, next) over MQTT with auto-discovery (see below)
 - You can also open a saved `.xml` file directly
 
 ## Why a server?
 
-Browsers block pages from reading another host's XML (CORS), and an `https` page can't call an `http` address. The tiny Node server in this repo serves the page and relays the EPG request, so everything works from any device. No dependencies to install.
+Browsers block pages from reading another host's XML (CORS), and an `https` page can't call an `http` address. The tiny Node server in this repo serves the page and relays the EPG request, so everything works from any device. It has only three small dependencies (`ws`, `bonjour-service`, `mqtt`).
 
 ## Run it
 
@@ -49,6 +50,44 @@ Click **▶** on a channel row (or open a program and press **Play this channel 
 
 Channels are matched by tvg-id, EPG data id, channel number, then name. If a channel can't be matched you get a message instead of a silent failure.
 
+## Home Assistant over MQTT
+
+The viewer publishes the currently playing channel and programme to Home Assistant, so you can
+show it on a dashboard or trigger automations (e.g. dim the lights when the news starts). It uses
+MQTT with Home Assistant's discovery, so **nothing needs to be added in HA by hand**: one device
+per AerioTV box appears under Settings > Devices & services > MQTT, each with three sensors:
+
+| Entity | State | Attributes |
+|---|---|---|
+| `sensor.<tv>_channel` | channel name | `number`, `uuid`, `xmltv_id` |
+| `sensor.<tv>_now_playing` | programme title | `description`, `sub`, `category`, `start`, `stop`, `duration`, `progress` |
+| `sensor.<tv>_next_program` | next programme title | same fields |
+
+The channel comes from the AerioTV box itself: it pushes a now-playing update whenever its channel
+changes, whether the change came from the guide's ▶ button or from the TV's own remote.
+
+All it needs is the address of the same MQTT broker Home Assistant already uses, plus credentials:
+
+```bash
+docker run -d --name epg-viewer --network host -v epg-viewer-data:/data   -e EPG_URL=http://192.168.0.154:9191/output/epg   -e DISPATCHARR_API_KEY=your-api-key   -e MQTT_URL=mqtt://192.168.0.10:1883   -e MQTT_USERNAME=mqtt -e MQTT_PASSWORD=your-mqtt-password   epg-viewer
+```
+
+Since it runs in the Dispatcharr container, the same settings go in that container's `environment:`
+block (or its `.env`). Prefer a file over long command lines: copy `.env.example` to `.env` next to
+`server.js` and fill it in. `.env` is git-ignored, real environment variables always win over it,
+and `ENV_FILE=/path/to/file` loads a different one.
+
+Notes:
+
+- `MQTT_URL` must be reachable **from inside the container**: the broker's LAN IP or a compose
+  service name, not `localhost` (that would be the container itself).
+- If your broker uses TLS, use `mqtts://host:8883` and make sure the CA is trusted in the image.
+- Leave `MQTT_URL` empty and the feature stays completely off (no connection is attempted).
+- State is published with the retained flag, so HA shows the right thing immediately after a restart
+  of either side, and the entities go `unavailable` when the viewer stops.
+- Topics: `epgviewer/<box>/state` (JSON), `epgviewer/<box>/availability`, `epgviewer/availability`.
+- `GET /api/now` shows the same state as plain JSON, handy for checking before HA is involved.
+
 ## Settings
 
 | Variable | Default | Purpose |
@@ -60,5 +99,13 @@ Channels are matched by tvg-id, EPG data id, channel number, then name. If a cha
 | `DATA_DIR` | `./data` | Where pairing tokens and TV names are stored |
 | `MANUAL_TVS` | empty | Fallback if mDNS can't find a box: `Bedroom=192.168.0.50:41234` (the port changes whenever AerioTV restarts) |
 | `ALLOW_ANY_HOST` | off | Set to `1` to allow non-LAN EPG URLs (by default only private/local hosts can be fetched) |
+| `MQTT_URL` | empty | Enables Home Assistant publishing, e.g. `mqtt://192.168.0.10:1883` |
+| `MQTT_USERNAME` / `MQTT_PASSWORD` | empty | Broker credentials |
+| `MQTT_PREFIX` | `epgviewer` | State topic prefix |
+| `MQTT_DISCOVERY_PREFIX` | `homeassistant` | Must match HA's discovery prefix |
+| `MQTT_CLIENT_ID` | `epgviewer-<pid>` | Only needed with several instances |
+| `NOW_PLAYING_TICK_MS` | `30000` | How often "now"/"next" are re-checked for programme rollovers |
+| `EPG_CACHE_MS` | `600000` | How long the server-side parsed guide is cached |
+| `ENV_FILE` | `./.env` | Alternative settings file loaded at startup |
 
 Do not expose this server to the internet: anyone who can reach it can change channels on your paired TVs.

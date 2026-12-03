@@ -45,11 +45,18 @@ async function loadIndex() {
   };
   for (const c of channels) {
     if (!c.uuid) continue;
-    const ch = { uuid: c.uuid, name: c.effective_name || c.name || '' };
-    add(maps.tvg, c.effective_tvg_id || c.tvg_id, ch);
-    add(maps.tvg, epgTvg.get(c.effective_epg_data_id || c.epg_data_id), ch);
     const num = c.effective_channel_number ?? c.channel_number;
-    if (num !== null && num !== undefined && num !== '') add(maps.num, Number(num), ch); // 5.0 -> "5"
+    // Keep the guide id and number on the record: the now-playing publisher needs them to look
+    // programmes up in the XMLTV guide, and to publish friendly attributes to Home Assistant.
+    const ch = {
+      uuid: c.uuid,
+      name: c.effective_name || c.name || '',
+      number: num === null || num === undefined || num === '' ? null : Number(num),
+      xmltvId: c.effective_tvg_id || c.tvg_id || epgTvg.get(c.effective_epg_data_id || c.epg_data_id) || '',
+    };
+    add(maps.tvg, ch.xmltvId, ch);
+    add(maps.tvg, epgTvg.get(c.effective_epg_data_id || c.epg_data_id), ch);
+    if (ch.number !== null) add(maps.num, ch.number, ch); // 5.0 -> "5"
     add(maps.uuid, c.uuid, ch);
     add(maps.name, ch.name.toLowerCase(), ch);
   }
@@ -71,7 +78,18 @@ async function resolve(xmltvId, name) {
   const hit = pick(maps.tvg.get(id)) || pick(maps.uuid.get(id)) ||
               (/^\d+(\.\d+)?$/.test(id) ? pick(maps.num.get(String(Number(id)))) : null) ||
               pick(maps.name.get(nm));
-  return hit ? { channelId: `disp:${hit.uuid}`, name: hit.name } : null;
+  return hit ? { channelId: `disp:${hit.uuid}`, name: hit.name, uuid: hit.uuid,
+                 number: hit.number, xmltvId: hit.xmltvId } : null;
 }
 
-module.exports = { resolve, configured };
+// "disp:<uuid>" (what the TV reports it is playing) -> channel details, or null when unknown.
+// Returns null rather than throwing when remote play is not configured, so publishing still works
+// with whatever the TV told us.
+async function lookup(uuid) {
+  if (!configured()) return null;
+  const { maps } = await loadIndex();
+  const hit = (maps.uuid.get(String(uuid || '').trim()) || [])[0];
+  return hit ? { uuid: hit.uuid, name: hit.name, number: hit.number, xmltvId: hit.xmltvId } : null;
+}
+
+module.exports = { resolve, lookup, configured };
