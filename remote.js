@@ -46,10 +46,13 @@ let loggedRaw = false;
 // authOk/authFail carry the pairing token, so their payload is never echoed.
 const seenTypes = new Set();
 function seenFrame(msg) {
-  if (!msg || !msg.t || seenTypes.has(msg.t)) return;
-  seenTypes.add(msg.t);
+  if (!msg) return;
+  // Session messages are typed by `t`; the playback frames (position/state) are typed by `cmd`.
+  const key = msg.t ? `t=${msg.t}` : msg.cmd ? `cmd=${msg.cmd}` : '';
+  if (!key || seenTypes.has(key)) return;
+  seenTypes.add(key);
   const secret = msg.t === 'authOk' || msg.t === 'authFail';
-  console.log(`TV frame t=${msg.t}` + (secret ? '' : ' ' + JSON.stringify(msg).slice(0, 240)));
+  console.log(`TV frame ${key}` + (secret ? '' : ' ' + JSON.stringify(msg).slice(0, 240)));
 }
 
 const onNowPlaying = cb => { npListeners.push(cb); };
@@ -57,8 +60,9 @@ const onNowPlaying = cb => { npListeners.push(cb); };
 function setNowPlaying(tvId, patch) {
   const prev = nowPlaying.get(tvId) || {};
   const next = { ...prev, ...patch, tvId, at: Date.now() };
-  // Ignore repeats (the TV echoes our own setChannel back as a push).
-  if (prev.channelId === next.channelId && prev.channelName === next.channelName) { nowPlaying.set(tvId, next); return next; }
+  // Ignore repeats: the box ticks ~1 Hz, and it also echoes our own setChannel back as a push.
+  if (prev.channelId === next.channelId && prev.channelName === next.channelName &&
+      prev.playing === next.playing) { nowPlaying.set(tvId, next); return next; }
   nowPlaying.set(tvId, next);
   for (const cb of [...npListeners]) { try { cb(tvId, next); } catch (e) { console.error('now-playing listener failed:', e.message); } }
   return next;
@@ -66,27 +70,41 @@ function setNowPlaying(tvId, patch) {
 
 const getNowPlaying = tvId => nowPlaying.get(tvId) || null;
 
-// The pushed frame's exact shape varies between AerioTV builds, so accept the plausible ones:
-//   {"t":"nowPlaying","channelId":"disp:<uuid>","name":"BBC One"}
-//   {"nowPlaying":{...}}  /  {"nowPlaying":"disp:<uuid>"}  /  hello.nowPlaying
-// The first such frame after a restart is logged once, so the real shape is easy to confirm.
+// What AerioTV actually pushes (see core/cast/CompanionHostController.kt + CastControl.kt):
+//   {"cmd":"position","isPlaying":true,"positionWallMs":...,"channelId":"disp:<uuid>"}  ~1 Hz
+//   {"cmd":"state",...}    full snapshot after every command
+//   {"t":"hello","nowPlaying":"<title>"}   once per connection, before auth
+// Shaped like this rather than guessed: the position/state frames are keyed by `cmd`, carry only
+// the channel id, and are the only signal that a channel was changed with the TV's own remote.
 function nowPlayingFrom(msg) {
-  const src = (msg.t === 'nowPlaying' || msg.t === 'now_playing') ? msg
-    : (msg.nowPlaying && typeof msg.nowPlaying === 'object') ? msg.nowPlaying : null;
   let channelId = '', channelName = '';
-  if (src) {
-    channelId = src.channelId || src.id || src.channel || src.uuid || '';
-    channelName = src.name || src.channelName || src.title || src.channel_name || '';
+  let playing;
+  let position;
+  if (msg.cmd === 'position' || msg.cmd === 'state') {
+    channelId = msg.channelId || '';
+    if (typeof msg.isPlaying === 'boolean') playing = msg.isPlaying;
+    if (msg.cmd === 'position' && Number.isFinite(msg.positionWallMs)) position = msg.positionWallMs;
+  } else if (msg.t === 'nowPlaying' || msg.t === 'now_playing') {
+    channelId = msg.channelId || msg.id || msg.channel || msg.uuid || '';
+    channelName = msg.name || msg.channelName || msg.title || msg.channel_name || '';
+  } else if (msg.nowPlaying && typeof msg.nowPlaying === 'object') {
+    channelId = msg.nowPlaying.channelId || msg.nowPlaying.id || '';
+    channelName = msg.nowPlaying.name || msg.nowPlaying.channelName || msg.nowPlaying.title || '';
   } else if (typeof msg.nowPlaying === 'string') {
     const s = msg.nowPlaying.trim();
     if (/^disp:/i.test(s) || /^[0-9a-f-]{36}$/i.test(s)) channelId = s; else channelName = s;
   }
-  if (!channelId && !channelName) return null;
-  if (!loggedRaw) {
+  // An idle tick has no channel id: keep the last channel (avoiding flapping during a flip)
+  // but do record that nothing is playing.
+  if (!channelId && !channelName && playing === undefined) return null;
+  if (!loggedRaw && channelId) {
     loggedRaw = true;
     console.log('AerioTV now-playing frame:', JSON.stringify(msg).slice(0, 300));
   }
-  return { channelId: String(channelId || ''), channelName: String(channelName || ''), source: 'tv' };
+  const patch = { channelId: String(channelId || ''), channelName: String(channelName || ''), source: 'tv' };
+  if (playing !== undefined) patch.playing = playing;
+  if (position !== undefined) patch.position = position;
+  return patch;
 }
 
 // ---------- mDNS ----------
@@ -175,6 +193,8 @@ function waitFor(conn, types, ms = STEP_MS) {
   });
 }
 const sendJson = (conn, obj) => conn.sock.send(JSON.stringify(obj));
+// mDNS entries carry serviceName; MANUAL_TVS entries carry the name itself. Prefer a rename.
+const tvName = tv => state.names[tv.id] || tv.name || tv.serviceName || tv.id;
 function close(conn) { try { conn.sock.close(); } catch {} }
 
 // ---------- authenticated connection pool (one socket per paired TV, closed when idle) ----------
@@ -299,7 +319,7 @@ function startLink(tv, why) {
       conn.keep = true;                            // no idle close: the box can push to us
       touch(tv.id, conn);
       entry.conn = conn;
-      console.log(`TV link up: ${tv.name || tv.id}${why ? ` (${why})` : ''}`);
+      console.log(`TV link up: ${tvName(tv)}${why ? ` (${why})` : ''}`);
       conn.sock.on('close', () => {
         if (!LINKS.has(tv.id)) return;
         entry.conn = null;

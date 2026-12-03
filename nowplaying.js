@@ -59,12 +59,14 @@ async function refresh(tvId) {
 
   const state = {
     source: np.source || '',
+    playing: np.playing === undefined ? null : !!np.playing,
     channel: { name: channel.name, number: channel.number, uuid: channel.uuid, xmltv_id: channel.xmltvId },
     now: now || null,
     next: next || null,
   };
 
-  const sig = JSON.stringify([tv.name, state.source, state.channel, state.now && state.now.title, state.next && state.next.title]);
+  const sig = JSON.stringify([tv.name, state.source, state.playing,
+    state.channel, state.now && state.now.title, state.next && state.next.title]);
   const prev = sent.get(tvId);
   if (prev && prev.sig === sig && Date.now() - prev.at < REPUBLISH_MS) return state;
 
