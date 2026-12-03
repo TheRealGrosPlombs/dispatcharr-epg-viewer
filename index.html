@@ -160,14 +160,31 @@ function parseTime(s) {
   return t;
 }
 
-function parseEpg(text) {
+// Logo URLs arrive as Dispatcharr wrote them, usually "http://127.0.0.1:9191/api/channels/logos/…".
+// That loopback address only exists on the Dispatcharr host, so a phone or tablet shows broken
+// images (and a relative path would resolve against the viewer instead). Resolve every icon
+// against the EPG URL the browser is actually using: loopback hosts get the guide's host, and
+// relative paths are made absolute.
+function iconUrl(src, base) {
+  src = String(src || '').trim();
+  if (!src || /^(data|blob):/i.test(src)) return src;
+  let b; try { b = new URL(base); } catch { return src; }
+  let u; try { u = new URL(src, b); } catch { return src; }
+  if (!/^https?:$/.test(u.protocol)) return src;
+  const loopback = h => h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h.endsWith('.localhost');
+  // Set the three parts explicitly: assigning `host` alone leaves the icon's original port on.
+  if (loopback(u.hostname)) { u.protocol = b.protocol; u.hostname = b.hostname; u.port = b.port; }
+  return u.href;
+}
+
+function parseEpg(text, base) {
   const doc = new DOMParser().parseFromString(text, 'application/xml');
   if (doc.querySelector('parsererror')) throw new Error('Not valid XML.');
   channels = new Map(); progs = [];
   for (const c of doc.getElementsByTagName('channel')) {
     const id = c.getAttribute('id');
     const names = [...c.getElementsByTagName('display-name')].map(n => n.textContent.trim());
-    const icon = c.getElementsByTagName('icon')[0]?.getAttribute('src') || '';
+    const icon = iconUrl(c.getElementsByTagName('icon')[0]?.getAttribute('src') || '', base);
     channels.set(id, { id, name: names[0] || id, names, icon, progs: [] });
   }
   for (const p of doc.getElementsByTagName('programme')) {
@@ -351,7 +368,7 @@ async function load() {
   try {
     const r = await fetch('/api/epg?url=' + encodeURIComponent(url));
     if (!r.ok) throw new Error(await r.text());
-    parseEpg(await r.text());
+    parseEpg(await r.text(), url);
     onLoaded('Loaded');
   } catch (e) { setStatus(e.message, true); $('srcRow').classList.remove('hidden'); }
 }
@@ -361,7 +378,8 @@ $('srcBtn').onclick = () => $('srcRow').classList.toggle('hidden');
 $('url').addEventListener('keydown', e => e.key === 'Enter' && load());
 $('file').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
-  try { parseEpg(await f.text()); onLoaded(f.name); } catch (err) { setStatus(err.message, true); }
+  // A saved guide can still carry loopback logo URLs, so use the guide URL as the base.
+  try { parseEpg(await f.text(), $('url').value.trim()); onLoaded(f.name); } catch (err) { setStatus(err.message, true); }
 };
 $('bNow').onclick = () => { ws = nowWs(); forceCh = null; renderGrid(false); };
 $('bBack').onclick = () => shift(-hours() * 1800000);   // half a window

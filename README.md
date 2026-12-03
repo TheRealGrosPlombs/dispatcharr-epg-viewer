@@ -6,7 +6,7 @@ A small browser-based viewer for the XMLTV guide that [Dispatcharr](https://gith
 - Red "now" line, `‹ ›` / `« »` navigation, selectable 2/4/6/12-hour window; tap a program for full details
 - Search **channel names, program titles and program descriptions** (toggle each on/off)
 - Multi-word search (all words must match), highlighted results; tap a result to jump to it in the guide
-- Works on PC, Android and iPad browsers on your local network
+- Works on PC, Android and iPad browsers on your local network, channel logos included (loopback logo URLs from the guide are rewritten to the Dispatcharr host, so they load on a phone or tablet too)
 - **Remote play:** send a channel to an [AerioTV](https://github.com/jonzey231/AerioTV-Android) box on your network with one click (see below)
 - **Home Assistant:** publishes what each box is playing (channel, now, next) over MQTT with auto-discovery (see below)
 - You can also open a saved `.xml` file directly
