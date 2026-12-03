@@ -16,6 +16,8 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'tvs.json');
 const WS_PATH = '/remote';
 const IDLE_MS = 5 * 60 * 1000;      // close an unused TV connection after 5 min
+const PING_MS = 45 * 1000;          // websocket keepalive for an attached box
+const LINK_RETRY_MS = 5000;         // reconnect delay when a box drops us
 const PAIR_MS = 3 * 60 * 1000;      // how long a pairing attempt waits for the code
 const STEP_MS = 6000;               // timeout for any single request/reply with a TV
 
@@ -39,6 +41,16 @@ const tvs = new Map(); // id -> { id, serviceName, host, port, seen }
 const nowPlaying = new Map();   // tv id -> { tvId, channelId, channelName, source, at }
 const npListeners = [];
 let loggedRaw = false;
+
+// Show each message type the box sends once, so a differing frame name is loud rather than silent.
+// authOk/authFail carry the pairing token, so their payload is never echoed.
+const seenTypes = new Set();
+function seenFrame(msg) {
+  if (!msg || !msg.t || seenTypes.has(msg.t)) return;
+  seenTypes.add(msg.t);
+  const secret = msg.t === 'authOk' || msg.t === 'authFail';
+  console.log(`TV frame t=${msg.t}` + (secret ? '' : ' ' + JSON.stringify(msg).slice(0, 240)));
+}
 
 const onNowPlaying = cb => { npListeners.push(cb); };
 
@@ -84,7 +96,10 @@ function startDiscovery() {
   // The TV's port changes each time AerioTV starts, so prefer mDNS when possible.
   for (const item of (process.env.MANUAL_TVS || '').split(',').map(x => x.trim()).filter(Boolean)) {
     const m = /^(.*)=([^:]+):(\d+)$/.exec(item);
-    if (m) tvs.set(m[1], { id: m[1], serviceName: m[1], host: m[2], port: +m[3], seen: Date.now() });
+    if (m) {
+      tvs.set(m[1], { id: m[1], serviceName: m[1], host: m[2], port: +m[3], seen: Date.now() });
+      startLink(tvs.get(m[1]), 'manual');
+    }
   }
   try {
     bonjour = new Bonjour();
@@ -95,6 +110,7 @@ function startDiscovery() {
       if (!host || !svc.port) return;
       const id = (svc.txt && svc.txt.id) || svc.name;
       tvs.set(id, { id, serviceName: svc.name, host, port: svc.port, seen: Date.now() });
+      startLink(tvs.get(id), 'mdns');
     };
     browser.on('up', add);
     browser.on('down', svc => {
@@ -135,6 +151,7 @@ function connect(tv) {
     sock.on('close', () => { conn.closed = true; if (!done) fail(new Error('TV closed the connection.')); });
     sock.on('message', data => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
+      seenFrame(msg);
       if (msg.t === 'hello') conn.hello = msg;
       if (msg.t !== 'hello') { const np = nowPlayingFrom(msg); if (np) setNowPlaying(tv.id, np); }
       else if (conn.hello && conn.hello.nowPlaying) {
@@ -164,6 +181,7 @@ function close(conn) { try { conn.sock.close(); } catch {} }
 const pool = new Map(); // tv id -> conn
 function touch(id, conn) {
   clearTimeout(conn.idle);
+  if (conn.keep) return;   // an attached box keeps its socket until it closes it itself
   conn.idle = setTimeout(() => { pool.delete(id); close(conn); }, IDLE_MS);
 }
 async function authedConn(tv) {
@@ -182,7 +200,14 @@ async function authedConn(tv) {
     const e = new Error('The TV no longer accepts this pairing. Pair it again.'); e.needsPairing = true; throw e;
   }
   conn.authed = true;
-  conn.sock.on('close', () => { if (pool.get(tv.id) === conn) pool.delete(tv.id); });
+  conn.ping = setInterval(() => {
+    try { if (conn.sock.readyState === WebSocket.OPEN) conn.sock.ping(); } catch {}
+  }, PING_MS);
+  conn.ping.unref?.();
+  conn.sock.on('close', () => {
+    clearInterval(conn.ping);
+    if (pool.get(tv.id) === conn) pool.delete(tv.id);
+  });
   pool.set(tv.id, conn); touch(tv.id, conn);
   return conn;
 }
@@ -236,13 +261,60 @@ async function pairConfirm(tvId, code) {
   conn.authed = true;
   conn.sock.on('close', () => { if (pool.get(tvId) === conn) pool.delete(tvId); });
   pool.set(tvId, conn); touch(tvId, conn);
+  startLink(tvs.get(tvId), 'paired');
 }
 function unpair(tvId) {
   delete state.tokens[tvId]; saveState();
+  stopLink(tvId);
   const c = pool.get(tvId); if (c) { pool.delete(tvId); close(c); }
+}
+
+// ---------- persistent links ----------
+// A socket that only exists during play() cannot see the box's own channel changes, so every
+// paired box gets one attached, authenticated socket for as long as the server runs. The TV then
+// pushes its now-playing frames to us and the MQTT state follows the real remote, not just our clicks.
+const LINKS = new Map();   // tv id -> { conn, timer }
+
+function stopLink(tvId) {
+  const l = LINKS.get(tvId); if (!l) return;
+  LINKS.delete(tvId);
+  if (l.timer) clearTimeout(l.timer);
+  if (l.conn) { l.conn.keep = false; if (pool.get(tvId) === l.conn) pool.delete(tvId); close(l.conn); }
+}
+
+function startLink(tv, why) {
+  if (!tv || !tv.id) return;
+  if (!state.tokens[tv.id]) return stopLink(tv.id);
+  const existing = LINKS.get(tv.id);
+  if (existing && existing.conn && !existing.conn.closed) return;
+  if (existing && existing.timer) return;          // a retry is already scheduled
+  const entry = { conn: null, timer: null };
+  LINKS.set(tv.id, entry);
+
+  const run = async () => {
+    entry.timer = null;
+    if (!LINKS.has(tv.id)) return;
+    try {
+      const conn = await authedConn(tv);
+      conn.keep = true;                            // no idle close: the box can push to us
+      touch(tv.id, conn);
+      entry.conn = conn;
+      console.log(`TV link up: ${tv.name || tv.id}${why ? ` (${why})` : ''}`);
+      conn.sock.on('close', () => {
+        if (!LINKS.has(tv.id)) return;
+        entry.conn = null;
+        entry.timer = setTimeout(run, LINK_RETRY_MS);
+      });
+    } catch (e) {
+      if (e.needsPairing) { stopLink(tv.id); return; }
+      if (!LINKS.has(tv.id)) return;
+      entry.timer = setTimeout(run, LINK_RETRY_MS);
+    }
+  };
+  run();
 }
 
 module.exports = {
   startDiscovery, listTvs, setName, play, pairStart, pairConfirm, unpair,
-  getNowPlaying, setNowPlaying, onNowPlaying,
+  getNowPlaying, setNowPlaying, onNowPlaying, startLink, stopLink,
 };
