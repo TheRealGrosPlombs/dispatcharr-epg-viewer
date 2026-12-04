@@ -46,9 +46,10 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  # Fallback hotspot is open (no password). It only comes up when the board cannot reach the
+  # network and disappears once wifi connects, but anyone in range can join it while it does.
   ap:
     ssid: "${device_name} fallback"
-    password: !secret ap_password
 
 captive_portal:
 
