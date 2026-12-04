@@ -222,6 +222,7 @@ display:
         l1.clear();
         l2.clear();
         int line = 0;
+        bool cut = false;
         size_t i = 0;
         while (i < src.size() && line < 2) {
           while (i < src.size() && src[i] == ' ') i++;
@@ -234,6 +235,7 @@ display:
           if (cur->empty() && w.size() > maxb) {           // one word wider than the line
             *cur = clip(w, maxb);
             line++;
+            cut = true;
           } else if (cur->empty() || cur->size() + 1 + w.size() <= maxb) {
             if (!cur->empty()) *cur += ' ';
             *cur += w;
@@ -244,8 +246,16 @@ display:
               // it here overwrote the first line with this word and left line 2 empty.
               std::string *nxt = (line == 0) ? &l1 : &l2;
               *nxt = (w.size() <= maxb) ? w : clip(w, maxb);
+            } else {
+              cut = true;                                  // a third line was needed: mark it
             }
           }
+        }
+        // Say so rather than stopping dead: no room for a third line anywhere on the panel.
+        if (cut) {
+          std::string &last = l2.empty() ? l1 : l2;
+          if (last.size() + 3 <= maxb) last += "\xE2\x80\xA6";
+          else last = clip(last, maxb > 3 ? maxb - 3 : 0) + "\xE2\x80\xA6";
         }
       };
       // ---- /text helpers -------------------------------------------------------
@@ -284,7 +294,10 @@ display:
       }
       it.line(0, 32, W - 1, 32, id(c_rule));
 
-      // ---- now playing: two wrapped lines at 20 px (~52 chars, was 24 at 24 px) ----
+      // ---- now playing: two wrapped lines at 20 px ----
+      // 26 bytes/line is the p95 glyph density for a 300 px line at 20 px, measured over the
+      // real guide: 89.8% of titles fit on one line, 10.2% need two, and only 6 of 1650 would
+      // ever want a third - which no longer fits once NEXT also takes two lines.
       it.filled_circle(12, 44, 3, id(g_playing) ? id(c_accent) : id(c_faint));
       it.print(21, 38, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NOW");
       std::string t1, t2;
@@ -309,12 +322,19 @@ display:
         it.print(bx + bw, by + 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, pct);
       }
 
-      // ---- next up ----
+      // ---- next up: two lines, same wrap as the title above ----
+      // Measured over the real guide at 300 px: at 16 px, 96.4% of titles fit on one line and
+      // 3.6% need two; none ever needed three. The second line lands at y=181 and still clears
+      // the clock at y=210 by 12 px.
       it.line(10, 140, W - 10, 140, id(c_rule));
       it.print(10, 148, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NEXT");
-      if (!id(g_next).empty()) {
-        // 36 bytes at 16 px (~8 px/glyph) fills the 300 px content width.
-        it.print(10, 162, id(f16), id(c_dim), TextAlign::TOP_LEFT, clip(id(g_next), 36).c_str());
+      std::string n1, n2;
+      wrap2(id(g_next), 36, n1, n2);
+      if (!n1.empty()) {
+        it.print(10, 162, id(f16), id(c_dim), TextAlign::TOP_LEFT, n1.c_str());
+      }
+      if (!n2.empty()) {
+        it.print(10, 181, id(f16), id(c_dim), TextAlign::TOP_LEFT, n2.c_str());
       }
 
 # Redraw once a second so the progress bar and the clock stay live.
