@@ -18,6 +18,10 @@ const WS_PATH = '/remote';
 const IDLE_MS = 5 * 60 * 1000;      // close an unused TV connection after 5 min
 const PING_MS = 45 * 1000;          // websocket keepalive for an attached box
 const LINK_RETRY_MS = 5000;         // reconnect delay when a box drops us
+// The box pushes a position tick every second while a session is attached, so a minute of
+// silence on an "open" socket means it is dead (Fire TV sleep leaves a half-open TCP socket
+// that never fires close). Env override keeps the tests fast.
+const SILENCE_MS = parseInt(process.env.TV_SILENCE_MS || '', 10) || 90 * 1000;
 const PAIR_MS = 3 * 60 * 1000;      // how long a pairing attempt waits for the code
 const STEP_MS = 6000;               // timeout for any single request/reply with a TV
 
@@ -169,6 +173,7 @@ function connect(tv) {
     sock.on('close', () => { conn.closed = true; if (!done) fail(new Error('TV closed the connection.')); });
     sock.on('message', data => {
       let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
+      conn.lastSeen = Date.now();
       seenFrame(msg);
       if (msg.t === 'hello') conn.hello = msg;
       if (msg.t !== 'hello') { const np = nowPlayingFrom(msg); if (np) setNowPlaying(tv.id, np); }
@@ -298,36 +303,59 @@ const LINKS = new Map();   // tv id -> { conn, timer }
 function stopLink(tvId) {
   const l = LINKS.get(tvId); if (!l) return;
   LINKS.delete(tvId);
+  clearInterval(l.silence);
   if (l.timer) clearTimeout(l.timer);
   if (l.conn) { l.conn.keep = false; if (pool.get(tvId) === l.conn) pool.delete(tvId); close(l.conn); }
 }
 
 function startLink(tv, why) {
   if (!tv || !tv.id) return;
-  if (!state.tokens[tv.id]) return stopLink(tv.id);
-  const existing = LINKS.get(tv.id);
+  const tvId = tv.id;
+  if (!state.tokens[tvId]) return stopLink(tvId);
+  const existing = LINKS.get(tvId);
   if (existing && existing.conn && !existing.conn.closed) return;
-  if (existing && existing.timer) return;          // a retry is already scheduled
-  const entry = { conn: null, timer: null };
-  LINKS.set(tv.id, entry);
+  if (existing && existing.timer) return;          // a retry is already scheduled; it re-resolves
+  const entry = { conn: null, timer: null, silence: null, addr: '' };
+  LINKS.set(tvId, entry);
 
   const run = async () => {
     entry.timer = null;
-    if (!LINKS.has(tv.id)) return;
+    if (!LINKS.has(tvId)) return;
+    // Re-resolve from the live map on EVERY attempt. AerioTV binds a new random port each time
+    // it starts (a Fire TV going to sleep and waking does exactly that, and the mDNS record is
+    // replaced). A closure that captured the original object would keep dialling the dead port
+    // forever, which is precisely how a link dies silently for hours.
+    const cur = tvs.get(tvId) || tv;
+    const addr = `${cur.host}:${cur.port}`;
+    entry.addr = addr;
     try {
-      const conn = await authedConn(tv);
+      const conn = await authedConn(cur);
       conn.keep = true;                            // no idle close: the box can push to us
-      touch(tv.id, conn);
+      touch(tvId, conn);
       entry.conn = conn;
-      console.log(`TV link up: ${tvName(tv)}${why ? ` (${why})` : ''}`);
+      console.log(`TV link up: ${tvName(cur)}${why ? ` (${why})` : ''}`);
+      clearInterval(entry.silence);
+      entry.silence = setInterval(() => {
+        if (!LINKS.has(tvId) || conn.closed) { clearInterval(entry.silence); return; }
+        const quiet = Date.now() - (conn.lastSeen || 0);
+        if (quiet > SILENCE_MS) {
+          console.warn(`TV link: ${tvName(cur)} silent for ${Math.round(quiet / 1000)}s at ${addr}, reconnecting`);
+          try { conn.sock.terminate(); } catch {}
+        }
+      }, Math.max(1000, Math.min(15000, Math.floor(SILENCE_MS / 3))));
+      entry.silence.unref?.();
       conn.sock.on('close', () => {
-        if (!LINKS.has(tv.id)) return;
+        clearInterval(entry.silence);
+        if (!LINKS.has(tvId)) return;
         entry.conn = null;
         entry.timer = setTimeout(run, LINK_RETRY_MS);
       });
     } catch (e) {
-      if (e.needsPairing) { stopLink(tv.id); return; }
-      if (!LINKS.has(tv.id)) return;
+      if (e.needsPairing) { stopLink(tvId); return; }
+      if (!LINKS.has(tvId)) return;
+      if (entry.addr !== `${tvs.get(tvId)?.host}:${tvs.get(tvId)?.port}`) {
+        console.log(`TV link: address changed for ${tvName(cur)}, retrying now`);
+      }
       entry.timer = setTimeout(run, LINK_RETRY_MS);
     }
   };
