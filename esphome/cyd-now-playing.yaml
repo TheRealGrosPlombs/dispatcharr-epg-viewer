@@ -195,7 +195,7 @@ display:
     cs_pin: GPIO15
     dc_pin: GPIO2
     data_rate: 40MHz
-    rotation: 90
+    rotation: 270       # 90 = landscape the other way up; 270 fixes an upside-down panel
     invert_colors: false        # flip to true if a clone shows a negative image
     auto_clear_enabled: false
     update_interval: 60s        # fallback only: MQTT messages and the 1 s tick drive real updates
