@@ -6,3 +6,4 @@ data/
 # ESPHome: never commit WiFi/MQTT credentials
 secrets.yaml
 esphome/secrets.yaml
+photos/
