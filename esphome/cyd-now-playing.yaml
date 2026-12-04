@@ -141,24 +141,33 @@ color:
   - { id: c_track,  hex: "1A222B" }   # progress track
   - { id: c_accent, hex: "6FBFA8" }   # muted sage - the only colour with any pop
 
+# bpp: 4 renders each glyph with 4-bit alpha instead of 1-bit, which is what antialiases the
+# edges (see the `Color::BLACK` background argument on every print call below: AA glyphs blend
+# against a background, and it defaults to pure black rather than this panel's near-black).
+# Costs roughly 4x the glyph flash - a few tens of KB here - and nothing at runtime.
+#
 # Arimo is fetched from Google Fonts at compile time, so flashing from this folder needs no local
 # TTF. Swap each `file:` back to "fonts/Arimo-Regular.ttf" if your config already ships one.
 font:
   - file: "gfonts://Arimo"
     id: f12
     size: 12
+    bpp: 4
     glyphs: &glyphs " !\"%&'()*+,-./:;°0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÀÂÄÇÉÈÊËÎÏÔÖÙÛÜàâäçéèêëîïôöùûüÿ«»–’…"
   - file: "gfonts://Arimo"
     id: f16
     size: 16
+    bpp: 4
     glyphs: *glyphs
   - file: "gfonts://Arimo"
     id: f20
     size: 20
+    bpp: 4
     glyphs: *glyphs
   - file: "gfonts://Arimo"
     id: f24
     size: 24
+    bpp: 4
     glyphs: *glyphs
 
 globals:
@@ -263,7 +272,10 @@ display:
       it.fill(id(c_bg));
 
       if (id(ha_time).now().is_valid()) {
-        it.strftime(W - 10, H - 30, id(f20), id(c_faint), TextAlign::TOP_RIGHT, "%H:%M", id(ha_time).now());
+        // strftime() takes the AA background BEFORE the alignment - the opposite order to
+        // print(), which puts it last. Getting this backwards is a compile error, not a visual one.
+        it.strftime(W - 10, H - 30, id(f20), id(c_faint), id(c_bg), TextAlign::TOP_RIGHT, "%H:%M",
+                    id(ha_time).now());
       }
 
       if (!id(g_ready)) {
@@ -286,11 +298,11 @@ display:
       // ---- header: channel left, number right ----
       // 26 bytes, not 28: at 20 px Arimo an average glyph is ~10 px, so 26 chars starting at
       // x=10 ends near x=270, leaving room for the right-aligned "CH 42" before x=310.
-      it.print(10, 6, id(f20), id(c_text), TextAlign::TOP_LEFT, clip(id(g_channel), 26).c_str());
+      it.print(10, 6, id(f20), id(c_text), TextAlign::TOP_LEFT, clip(id(g_channel), 26).c_str(), id(c_bg));
       if (id(g_number) >= 0) {
         char num[16];
         snprintf(num, sizeof(num), "CH %d", id(g_number));
-        it.print(W - 10, 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, num);
+        it.print(W - 10, 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, num, id(c_bg));
       }
       it.line(0, 32, W - 1, 32, id(c_rule));
 
@@ -299,12 +311,12 @@ display:
       // real guide: 89.8% of titles fit on one line, 10.2% need two, and only 6 of 1650 would
       // ever want a third - which no longer fits once NEXT also takes two lines.
       it.filled_circle(12, 44, 3, id(g_playing) ? id(c_accent) : id(c_faint));
-      it.print(21, 38, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NOW");
+      it.print(21, 38, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NOW", id(c_bg));
       std::string t1, t2;
       wrap2(id(g_title), 26, t1, t2);
-      it.print(10, 54, id(f20), id(c_text), TextAlign::TOP_LEFT, t1.c_str());
+      it.print(10, 54, id(f20), id(c_text), TextAlign::TOP_LEFT, t1.c_str(), id(c_bg));
       if (!t2.empty()) {
-        it.print(10, 76, id(f20), id(c_text), TextAlign::TOP_LEFT, t2.c_str());
+        it.print(10, 76, id(f20), id(c_text), TextAlign::TOP_LEFT, t2.c_str(), id(c_bg));
       }
 
       // ---- progress ----
@@ -314,12 +326,12 @@ display:
       if (id(g_duration) > 0) {
         char left[32];
         snprintf(left, sizeof(left), "%d min left", mins_left);
-        it.print(bx, by + 12, id(f12), id(c_dim), TextAlign::TOP_LEFT, left);
+        it.print(bx, by + 12, id(f12), id(c_dim), TextAlign::TOP_LEFT, left, id(c_bg));
       }
       {
         char pct[8];
         snprintf(pct, sizeof(pct), "%d%%", (int)(prog + 0.5f));
-        it.print(bx + bw, by + 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, pct);
+        it.print(bx + bw, by + 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, pct, id(c_bg));
       }
 
       // ---- next up: two lines, same wrap as the title above ----
@@ -327,14 +339,14 @@ display:
       // 3.6% need two; none ever needed three. The second line lands at y=181 and still clears
       // the clock at y=210 by 12 px.
       it.line(10, 140, W - 10, 140, id(c_rule));
-      it.print(10, 148, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NEXT");
+      it.print(10, 148, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NEXT", id(c_bg));
       std::string n1, n2;
       wrap2(id(g_next), 36, n1, n2);
       if (!n1.empty()) {
-        it.print(10, 162, id(f16), id(c_dim), TextAlign::TOP_LEFT, n1.c_str());
+        it.print(10, 162, id(f16), id(c_dim), TextAlign::TOP_LEFT, n1.c_str(), id(c_bg));
       }
       if (!n2.empty()) {
-        it.print(10, 181, id(f16), id(c_dim), TextAlign::TOP_LEFT, n2.c_str());
+        it.print(10, 181, id(f16), id(c_dim), TextAlign::TOP_LEFT, n2.c_str(), id(c_bg));
       }
 
 # Redraw once a second so the progress bar and the clock stay live.
