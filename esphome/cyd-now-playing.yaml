@@ -92,7 +92,7 @@ spi:
     clk_pin: GPIO14
     mosi_pin: GPIO13
     miso_pin: GPIO12
-    data_rate: 40MHz
+    # data_rate goes on the display (SPI device), not the bus
   - id: touch_spi
     clk_pin: GPIO25
     mosi_pin: GPIO32
@@ -134,20 +134,22 @@ color:
   - { id: c_track,  hex: "1A222B" }   # progress track
   - { id: c_accent, hex: "6FBFA8" }   # muted sage - the only colour with any pop
 
+# Arimo is fetched from Google Fonts at compile time, so flashing from this folder needs no local
+# TTF. Swap each `file:` back to "fonts/Arimo-Regular.ttf" if your config already ships one.
 font:
-  - file: "fonts/Arimo-Regular.ttf"
+  - file: "gfonts://Arimo"
     id: f12
     size: 12
     glyphs: &glyphs " !\"%&'()*+,-./:;°0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÀÂÄÇÉÈÊËÎÏÔÖÙÛÜàâäçéèêëîïôöùûüÿ«»–’…"
-  - file: "fonts/Arimo-Regular.ttf"
+  - file: "gfonts://Arimo"
     id: f16
     size: 16
     glyphs: *glyphs
-  - file: "fonts/Arimo-Regular.ttf"
+  - file: "gfonts://Arimo"
     id: f20
     size: 20
     glyphs: *glyphs
-  - file: "fonts/Arimo-Regular.ttf"
+  - file: "gfonts://Arimo"
     id: f24
     size: 24
     glyphs: *glyphs
@@ -182,12 +184,13 @@ globals:
 
 # ---------- panel ----------
 display:
-  - platform: ili9xxx
+  - platform: mipi_spi          # ili9xxx is deprecated (removal 2027.5); mipi_spi is its successor
     id: tft
-    model: ili9341
+    model: ILI9341
     spi_id: tft_spi
     cs_pin: GPIO15
     dc_pin: GPIO2
+    data_rate: 40MHz
     rotation: 90
     invert_colors: false        # flip to true if a clone shows a negative image
     auto_clear_enabled: false
@@ -195,12 +198,16 @@ display:
     lambda: |-
       const int W = it.get_width(), H = it.get_height();
 
-      // Truncate to a byte budget without cutting a UTF-8 character in half.
-      auto clip = [](std::string s, size_t n) {
-        if (s.size() <= n) return s;
-        s.resize(n);
-        while (!s.empty() && (s.back() & 0xC0) == 0x80) s.pop_back();
-        return s;
+      // Truncate to a byte budget without cutting a UTF-8 character in half. The cut point can
+      // land inside a multi-byte sequence, and then the byte after the cut is a continuation
+      // (0b10xxxxxx): walk back to that character's lead byte and drop it entirely. Testing
+      // only for trailing continuation bytes is not enough - cutting after a lead byte (the
+      // 0xC3 of é) leaves invalid UTF-8 and the panel draws a box.
+      auto clip = [](const std::string &src, size_t n) {
+        if (src.size() <= n) return src;
+        size_t cut = n;
+        while (cut > 0 && (static_cast<unsigned char>(src[cut]) & 0xC0) == 0x80) cut--;
+        return src.substr(0, cut);
       };
 
       it.fill(id(c_bg));

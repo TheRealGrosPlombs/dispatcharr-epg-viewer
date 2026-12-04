@@ -3,3 +3,6 @@ node_modules/
 *.log
 .DS_Store
 data/
+# ESPHome: never commit WiFi/MQTT credentials
+secrets.yaml
+esphome/secrets.yaml
