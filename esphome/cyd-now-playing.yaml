@@ -76,8 +76,8 @@ mqtt:
 
             id(g_channel)  = ch["name"].is<const char *>() ? ch["name"].as<const char *>() : "";
             id(g_title)    = nw["title"].is<const char *>() ? nw["title"].as<const char *>() : "";
-            id(g_desc)     = nw["description"].is<const char *>() ? nw["description"].as<const char *>() : "";
-            if (id(g_desc).empty()) id(g_desc) = nw["sub"].is<const char *>() ? nw["sub"].as<const char *>() : "";
+            // Description/sub-title are deliberately not shown: two 20 px title lines use the
+            // space better than one 24 px line plus a one-line description that always clipped.
             id(g_next)     = nxt["title"].is<const char *>() ? nxt["title"].as<const char *>() : "";
             id(g_number)   = ch["number"].is<int>() ? ch["number"].as<int>() : -1;
             id(g_progress) = nw["progress"].is<int>() ? nw["progress"].as<int>() : 0;
@@ -165,8 +165,6 @@ globals:
     type: std::string
   - id: g_title
     type: std::string
-  - id: g_desc
-    type: std::string
   - id: g_next
     type: std::string
   - id: g_number
@@ -204,6 +202,7 @@ display:
     lambda: |-
       const int W = it.get_width(), H = it.get_height();
 
+      // ---- text helpers (extracted verbatim by test/lambda-layout.js) -----------
       // Truncate to a byte budget without cutting a UTF-8 character in half. The cut point can
       // land inside a multi-byte sequence, and then the byte after the cut is a continuation
       // (0b10xxxxxx): walk back to that character's lead byte and drop it entirely. Testing
@@ -215,6 +214,40 @@ display:
         while (cut > 0 && (static_cast<unsigned char>(src[cut]) & 0xC0) == 0x80) cut--;
         return src.substr(0, cut);
       };
+
+      // Word-wrap into at most two lines, each within maxb bytes. A single word longer than a
+      // line is clipped rather than pushed to the next line (which would leave line 1 empty).
+      auto wrap2 = [&](const std::string &src, size_t maxb, std::string &l1, std::string &l2) {
+        l1.clear();
+        l2.clear();
+        int line = 0;
+        size_t i = 0;
+        while (i < src.size() && line < 2) {
+          while (i < src.size() && src[i] == ' ') i++;
+          if (i >= src.size()) break;
+          size_t j = src.find(' ', i);
+          if (j == std::string::npos) j = src.size();
+          std::string w = src.substr(i, j - i);
+          i = j;
+          std::string *cur = (line == 0) ? &l1 : &l2;
+          if (cur->empty() && w.size() > maxb) {           // one word wider than the line
+            *cur = clip(w, maxb);
+            line++;
+          } else if (cur->empty() || cur->size() + 1 + w.size() <= maxb) {
+            if (!cur->empty()) *cur += ' ';
+            *cur += w;
+          } else {
+            line++;
+            if (line < 2) {
+              // Re-bind after the increment: `cur` still pointed at line 1, so writing through
+              // it here overwrote the first line with this word and left line 2 empty.
+              std::string *nxt = (line == 0) ? &l1 : &l2;
+              *nxt = (w.size() <= maxb) ? w : clip(w, maxb);
+            }
+          }
+        }
+      };
+      // ---- /text helpers -------------------------------------------------------
 
       it.fill(id(c_bg));
 
@@ -240,22 +273,28 @@ display:
       }
 
       // ---- header: channel left, number right ----
-      it.print(10, 6, id(f20), id(c_text), TextAlign::TOP_LEFT, clip(id(g_channel), 22).c_str());
+      // 26 bytes, not 28: at 20 px Arimo an average glyph is ~10 px, so 26 chars starting at
+      // x=10 ends near x=270, leaving room for the right-aligned "CH 42" before x=310.
+      it.print(10, 6, id(f20), id(c_text), TextAlign::TOP_LEFT, clip(id(g_channel), 26).c_str());
       if (id(g_number) >= 0) {
         char num[16];
         snprintf(num, sizeof(num), "CH %d", id(g_number));
         it.print(W - 10, 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, num);
       }
-      it.line(0, 34, W - 1, 34, id(c_rule));
+      it.line(0, 32, W - 1, 32, id(c_rule));
 
-      // ---- now playing ----
-      it.filled_circle(12, 45, 3, id(g_playing) ? id(c_accent) : id(c_faint));
+      // ---- now playing: two wrapped lines at 20 px (~52 chars, was 24 at 24 px) ----
+      it.filled_circle(12, 44, 3, id(g_playing) ? id(c_accent) : id(c_faint));
       it.print(21, 38, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NOW");
-      it.print(10, 54, id(f24), id(c_text), TextAlign::TOP_LEFT, clip(id(g_title), 24).c_str());
-      it.print(10, 84, id(f16), id(c_dim), TextAlign::TOP_LEFT, clip(id(g_desc), 38).c_str());
+      std::string t1, t2;
+      wrap2(id(g_title), 26, t1, t2);
+      it.print(10, 54, id(f20), id(c_text), TextAlign::TOP_LEFT, t1.c_str());
+      if (!t2.empty()) {
+        it.print(10, 76, id(f20), id(c_text), TextAlign::TOP_LEFT, t2.c_str());
+      }
 
       // ---- progress ----
-      const int bx = 10, by = 112, bw = W - 20, bh = 6;
+      const int bx = 10, by = 104, bw = W - 20, bh = 6;
       it.filled_rectangle(bx, by, bw, bh, id(c_track));
       it.filled_rectangle(bx, by, (int)(bw * prog / 100.0f + 0.5f), bh, id(c_accent));
       if (id(g_duration) > 0) {
@@ -270,10 +309,11 @@ display:
       }
 
       // ---- next up ----
-      it.line(10, 160, W - 10, 160, id(c_rule));
-      it.print(10, 168, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NEXT");
+      it.line(10, 140, W - 10, 140, id(c_rule));
+      it.print(10, 148, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NEXT");
       if (!id(g_next).empty()) {
-        it.print(10, 184, id(f16), id(c_dim), TextAlign::TOP_LEFT, clip(id(g_next), 40).c_str());
+        // 36 bytes at 16 px (~8 px/glyph) fills the 300 px content width.
+        it.print(10, 162, id(f16), id(c_dim), TextAlign::TOP_LEFT, clip(id(g_next), 36).c_str());
       }
 
 # Redraw once a second so the progress bar and the clock stay live.
