@@ -64,18 +64,24 @@ mqtt:
     - topic: ${state_topic}
       then:
         - lambda: |-
-            auto field = [&](const char *a, const char *b) -> std::string {
-              JsonVariant v = b ? x[a][b] : x[a];
-              return v.is<const char *>() ? std::string(v.as<const char *>()) : std::string();
-            };
-            id(g_channel)  = field("channel", "name");
-            id(g_title)    = field("now", "title");
-            id(g_desc)     = field("now", "description");
-            if (id(g_desc).empty()) id(g_desc) = field("now", "sub");
-            id(g_next)     = field("next", "title");
-            id(g_number)   = x["channel"]["number"].is<int>() ? x["channel"]["number"].as<int>() : -1;
-            id(g_progress) = x["now"]["progress"].is<int>() ? x["now"]["progress"].as<int>() : 0;
-            id(g_duration) = x["now"]["duration"].is<int>() ? x["now"]["duration"].as<int>() : 0;
+            // x is a const JsonObject in this trigger, so its children are JsonVariantConst.
+            // Declaring them JsonVariant asks ArduinoJson for a const->mutable conversion, which
+            // it rejects at compile time:
+            //   InvalidConversion<JsonVariantConst, JsonVariant>
+            // Every access below is therefore const, and guarded with is<>() because "now",
+            // "next" and "channel.number" are legitimately null when nothing is playing.
+            JsonVariantConst ch  = x["channel"];
+            JsonVariantConst nw  = x["now"];
+            JsonVariantConst nxt = x["next"];
+
+            id(g_channel)  = ch["name"].is<const char *>() ? ch["name"].as<const char *>() : "";
+            id(g_title)    = nw["title"].is<const char *>() ? nw["title"].as<const char *>() : "";
+            id(g_desc)     = nw["description"].is<const char *>() ? nw["description"].as<const char *>() : "";
+            if (id(g_desc).empty()) id(g_desc) = nw["sub"].is<const char *>() ? nw["sub"].as<const char *>() : "";
+            id(g_next)     = nxt["title"].is<const char *>() ? nxt["title"].as<const char *>() : "";
+            id(g_number)   = ch["number"].is<int>() ? ch["number"].as<int>() : -1;
+            id(g_progress) = nw["progress"].is<int>() ? nw["progress"].as<int>() : 0;
+            id(g_duration) = nw["duration"].is<int>() ? nw["duration"].as<int>() : 0;
             id(g_playing)  = x["playing"].is<bool>() ? x["playing"].as<bool>() : true;
             id(g_ready)    = !id(g_title).empty();
             id(g_t0)       = millis();
