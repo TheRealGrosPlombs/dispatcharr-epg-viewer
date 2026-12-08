@@ -40,6 +40,8 @@ docker run -d --name epg-viewer --network host -v epg-viewer-data:/data \
 
 ## Remote play on AerioTV
 
+> Companion to [**AerioTV for Android**](https://github.com/jonzey231/AerioTV-Android), an open-source IPTV client for phones, tablets, and Google TV / Android TV. This viewer is the browse-and-send side; AerioTV is the playback side.
+
 Click **▶** on a channel row (or open a program and press **Play this channel on TV**) to make an AerioTV box tune that channel. No change to the AerioTV app is needed: the viewer server uses the app's built-in companion-remote feature.
 
 1. AerioTV must be running on the box. Give each box a name in Android (Settings > Device name), or rename it in the viewer (**📺 TVs > Rename**), e.g. "Bedroom" or "Living Room".
