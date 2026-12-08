@@ -7,3 +7,4 @@ data/
 secrets.yaml
 esphome/secrets.yaml
 photos/
+ssh.md
