@@ -67,6 +67,10 @@ const onNowPlaying = cb => { npListeners.push(cb); };
 function setNowPlaying(tvId, patch) {
   const prev = nowPlaying.get(tvId) || {};
   const next = { ...prev, ...patch, tvId, at: Date.now() };
+  // A VOD position/state frame carries neither a channel id nor a channel name (the box only echoes
+  // the vod videoId), so keep the title we set when the movie was started: without this, HA's channel
+  // sensor blanks out the moment the first tick arrives.
+  if (!next.channelName && !next.channelId && prev.channelName) next.channelName = prev.channelName;
   // Ignore repeats: the box ticks ~1 Hz, and it also echoes our own setChannel back as a push.
   if (prev.channelId === next.channelId && prev.channelName === next.channelName &&
       prev.playing === next.playing) { nowPlaying.set(tvId, next); return next; }
