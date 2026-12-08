@@ -36,10 +36,13 @@ It needs the same `DISPATCHARR_API_KEY` as remote play, because browsing reads
 
 The poster proxy prefers Dispatcharr's `vodlogos/<id>/cache/` (a 600x900 portrait, the 2:3 shape of
 the cards) over `/vod/<type>/<id>/image/` (usually a 1280x720 backdrop that the cards would crop
-anyway), keeps the bytes in memory (LRU, 128 MB) so scrolling back or reopening the page costs
-nothing, and remembers recent misses for ten minutes. Dispatcharr serves posters at roughly a dozen a
-second and has none at all for a good share of the catalogue: those cards show the title's initials
-instead of an empty tile (`A+ - The Changeling (2023)` is one, on the upstream side).
+anyway), shrinks each poster once to a 300x450 JPEG (~18 KB instead of ~105 KB) with `sharp`, writes
+it to `<DATA_DIR>/posters/` and keeps the bytes in memory (LRU, 128 MB). So the resize costs one CPU
+blip the first time a poster is seen on that box and nothing afterwards, not even across restarts;
+recent misses are remembered for ten minutes. Without `sharp` installed posters are passed through
+unshrunk, so the app still runs. Dispatcharr serves posters at roughly a dozen a second and has none
+at all for a good share of the catalogue: those cards show the title's initials instead of an empty
+tile (`A+ - The Changeling (2023)` is one, on the upstream side).
 
 How playback works, with no change to the AerioTV app: the viewer sends the companion remote's own VOD
 command, `{"cmd":"playVod","videoId":"<uuid>","isEpisode":false}` (or `true` with an episode's

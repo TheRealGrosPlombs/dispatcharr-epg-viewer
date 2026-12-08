@@ -5,6 +5,9 @@
 // Needs only the API key (the same one AerioTV uses; AerioTV's username/password login just fetches it).
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
+
 const EPG_URL = process.env.EPG_URL || '';
 function originOf(u) { try { return new URL(u).origin; } catch { return ''; } }
 const BASE = (process.env.DISPATCHARR_URL || originOf(EPG_URL)).replace(/\/+$/, '');
@@ -352,6 +355,29 @@ const imgMiss = new Map();       // key -> when we learned there is no poster
 const imgInflight = new Map();   // key -> promise, so parallel cards share one upstream fetch
 let imgCacheBytes = 0;
 
+// Posters are shrunk once and kept on disk: the cards are 134 px wide (~270 px on a 2x phone), so a
+// 600x900 / 1280x720 original is 4-10x the pixels anyone sees. Resizing to 300x450 at quality 72 takes
+// ~105 KB down to ~15 KB, a full page of 100 cards from ~10 MB to ~1.5 MB. The result is written to
+// <DATA_DIR>/posters/, so this work is done once per poster per box, not once per view or per restart.
+const POSTER_W = 300, POSTER_H = 450, POSTER_QUALITY = 72;
+const POSTER_DIR = path.join(process.env.DATA_DIR || path.join(__dirname, 'data'), 'posters');
+let sharp = null;
+try { sharp = require('sharp'); }   // optional: without it posters are passed through untouched
+catch { /* keep sharp = null */ }
+
+const posterFile = key => path.join(POSTER_DIR, key.replace(/[^\w.-]+/g, '_') + '.jpg');
+
+async function shrinkPoster(body) {
+  if (!sharp) return body;
+  try {
+    // cover, not inside: the cards and the drawer are 2:3, so a 16:9 backdrop crop is done here once
+    // instead of being re-cropped by the browser on every paint.
+    const out = await sharp(body).resize(POSTER_W, POSTER_H, { fit: 'cover', position: 'centre' })
+      .jpeg({ quality: POSTER_QUALITY, progressive: true, mozjpeg: true }).toBuffer();
+    return out.length < body.length ? out : body;   // never make a file bigger
+  } catch { return body; }                          // an odd format is still better than no poster
+}
+
 async function fetchPoster(t, vid, logoId) {
   const tries = [];
   if (/^\d+$/.test(logoId)) tries.push(`${BASE}/api/vod/vodlogos/${logoId}/cache/`);
@@ -364,10 +390,10 @@ async function fetchPoster(t, vid, logoId) {
       const ct = r.headers.get('content-type') || '';
       if (!ct.startsWith('image/')) { last = `HTTP ${r.status} ${ct}`; continue; }
       const buf = Buffer.from(await r.arrayBuffer());
-      // A poster this big is a provider original, not a thumbnail: 5 MB to fill a 134 px tile is not
-      // worth it on a phone, so treat it as no poster instead (2 of 100 items on a busy page).
-      if (buf.length > 2 * 1024 * 1024) { last = 'poster too large'; continue; }
-      return { body: buf, type: ct };
+      // A poster this big is a provider original: it is worth shrinking, not worth shipping, so the
+      // limit only rejects things no poster could be (sharp turns a 5 MB original into ~15 KB).
+      if (buf.length > 12 * 1024 * 1024) { last = 'poster too large'; continue; }
+      return { body: await shrinkPoster(buf), type: 'image/jpeg' };
     } catch (e) { last = e.message; }
   }
   throw httpError(404, `No poster for this item${last ? ` (${last})` : ''}.`);
@@ -385,7 +411,20 @@ async function vodImage({ logoId = '', type = 'movie', id = '' } = {}) {
   if (missed && Date.now() - missed < IMG_MISS_MS) throw httpError(404, 'No poster for this item.');
   if (imgInflight.has(key)) return imgInflight.get(key);
 
-  const p = fetchPoster(t, vid, logo).then(img => {
+  const p = (async () => {
+    // Disk first: it survives restarts and is shared by every browser that asks.
+    const file = posterFile(key);
+    try {
+      const body = await fs.promises.readFile(file);
+      return { body, type: 'image/jpeg' };
+    } catch { /* not cached yet */ }
+    const img = await fetchPoster(t, vid, logo);
+    // Fire and forget: the response should not wait for the disk.
+    fs.promises.mkdir(POSTER_DIR, { recursive: true })
+      .then(() => fs.promises.writeFile(file, img.body))
+      .catch(() => {});
+    return img;
+  })().then(img => {
     imgCache.set(key, img);
     imgCacheBytes += img.body.length;
     while (imgCacheBytes > IMG_CACHE_BYTES && imgCache.size > 1) {
