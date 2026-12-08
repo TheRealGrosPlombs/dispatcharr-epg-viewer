@@ -1,7 +1,7 @@
 // Two jobs, one Dispatcharr client:
 //   1. channel lookup, so a channel clicked in the guide (identified by its XMLTV id) can be turned
 //      into the id AerioTV uses for it: "disp:<channel uuid>";
-//   2. the VOD catalogue: browse, search, categories, episodes and posters, for the Movies & Shows tab.
+//   2. the VOD catalogue: browse, search, categories, episodes and posters, for the Movies and Shows tabs.
 // Needs only the API key (the same one AerioTV uses; AerioTV's username/password login just fetches it).
 'use strict';
 

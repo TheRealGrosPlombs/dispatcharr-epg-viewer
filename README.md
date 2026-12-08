@@ -5,7 +5,7 @@
 A small browser-based viewer for the XMLTV guide that [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr) outputs (e.g. `http://192.168.0.154:9191/output/epg`).
 
 - Classic dark EPG grid: channels down the left, time across the top, programs as cells (title + description) sized by duration
-- **Movies & Shows:** browse and search the Dispatcharr VOD catalogue as a poster grid, open a movie or a series' episodes and play them on an AerioTV box
+- **Movies** and **Shows:** two separate VOD tabs that browse and search the Dispatcharr catalogue as a poster grid — a movie search returns movies only, a show search returns shows only — open a movie or a series' episodes and play them on an AerioTV box
 - Red "now" line, `‹ ›` / `« »` navigation, selectable 2/4/6/12-hour window; tap a program for full details
 - Search **channel names, program titles and program descriptions** (toggle each on/off)
 - Multi-word search (all words must match), highlighted results; tap a result to jump to it in the guide
@@ -14,10 +14,13 @@ A small browser-based viewer for the XMLTV guide that [Dispatcharr](https://gith
 - **Home Assistant:** publishes what each box is playing (channel, now, next) over MQTT with auto-discovery (see below)
 - You can also open a saved `.xml` file directly
 
-## Movies & Shows (VOD)
+## Movies and Shows (VOD)
 
-The **Movies & Shows** tab browses the same Dispatcharr catalogue AerioTV shows under *On Demand*:
+The **Movies** and **Shows** tabs browse the same Dispatcharr catalogue AerioTV shows under *On Demand*:
 poster grid, search, category filter, a detail drawer per title, and a season/episode list for series.
+The two tabs are separate on purpose: **Movies** lists and searches `/api/vod/movies/` only and
+**Shows** does the same with `/api/vod/series/`, so a search never mixes the two, and the category
+drop-down only offers that type's categories.
 Everything you press **▶** on is played **on the AerioTV box**, not in the browser: Dispatcharr VOD is
 normally MKV behind a one-time 301 session URL, which browsers cannot play reliably. A remux or
 transcode proxy would be a different, much bigger project.
@@ -32,15 +35,15 @@ command, `{"cmd":"playVod","videoId":"<uuid>","isEpisode":false}` (or `true` wit
 uuid). The box resolves the stream from the uuid alone, so a title that is not in its synced
 catalogue still plays — only the on-screen title falls back to "On Demand".
 
-Search matches **titles** by default (the `/api/vod/all/` path, which is also what browse uses). Tick
-**Match descriptions** (or set `SEARCH_MODE=typed`) to search the movies and series lists instead,
-which also match plot text and genres. Categories are pinned to their type (`name|movie` /
-`name|series`) because Dispatcharr splits on the last pipe and provider groups are literally named
-things like `|DE| NETFLIX`.
+Search matches **titles** by default (the typed list's own search). Tick **Match descriptions** (or set
+`SEARCH_MODE=typed`) to search names, descriptions and genres together, inside the current tab's type
+only. Categories are pinned to their type (`name|movie` / `name|series`) because Dispatcharr splits on
+the last pipe and provider groups are literally named things like `|DE| NETFLIX`.
 
-If you would rather keep the catalogue out of the guide, leave `DISPATCHARR_API_KEY` unset: the tab
-then says so and the guide behaves exactly as before. `http://<ip-of-that-machine>:7421/?mode=vod`
-opens straight into the catalogue without loading the guide first.
+If you would rather keep the catalogue out of the guide, leave `DISPATCHARR_API_KEY` unset: the tabs
+then say so and the guide behaves exactly as before. `http://<ip-of-that-machine>:7421/?mode=movie`
+(or `?mode=series`) opens straight into one catalogue tab without loading the guide first; `?mode=vod`
+still works and opens Movies.
 
 Check the API from a shell before blaming the browser:
 
@@ -156,7 +159,7 @@ Display"): channel, now playing with a live progress bar, next up and a clock, a
 | `PORT` | `7421` | Port to listen on |
 | `EPG_URL` | empty | Pre-filled EPG URL |
 | `DISPATCHARR_URL` | origin of `EPG_URL` | Dispatcharr base URL, e.g. `http://192.168.0.154:9191` |
-| `DISPATCHARR_API_KEY` | empty | Enables remote play (channel lookup) and the Movies & Shows tab |
+| `DISPATCHARR_API_KEY` | empty | Enables remote play (channel lookup) and the Movies / Shows tabs |
 | `SEARCH_MODE` | `all` | `all` searches titles via `/api/vod/all/`; `typed` searches movies+series (names, descriptions, genres) |
 | `DRY_RUN` | off | Set to `1` to log the `playVod` frame instead of sending it — lets you exercise the VOD UI with no TV present |
 | `DATA_DIR` | `./data` | Where pairing tokens and TV names are stored |
