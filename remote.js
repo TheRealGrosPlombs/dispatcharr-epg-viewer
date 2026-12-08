@@ -24,6 +24,9 @@ const LINK_RETRY_MS = 5000;         // reconnect delay when a box drops us
 const SILENCE_MS = parseInt(process.env.TV_SILENCE_MS || '', 10) || 90 * 1000;
 const PAIR_MS = 3 * 60 * 1000;      // how long a pairing attempt waits for the code
 const STEP_MS = 6000;               // timeout for any single request/reply with a TV
+// DRY_RUN=1 logs the frame that would go to the TV instead of sending it, so the VOD UI can be
+// exercised with no box present.
+const DRY_RUN = process.env.DRY_RUN === '1';
 
 // ---------- saved state: pairing tokens + friendly names, keyed by the TV's stable id ----------
 let state = { tokens: {}, names: {} };
@@ -254,6 +257,37 @@ async function play(tvId, appChannelId, info) {
   return { nowPlayingBefore: conn.hello && conn.hello.nowPlaying || '' };
 }
 
+// VOD playback. AerioTV's companion remote already carries this: CastControl.kt defines
+//   CMD_PLAY_VOD = "playVod", KEY_VIDEO_ID = "videoId", KEY_IS_EPISODE = "isEpisode"
+// and CompanionHostController maps it to PlayRequest.Vod(videoId, isEpisode), which the app resolves
+// to GET /proxy/vod/movie/<uuid> -> 301 session URL -> its own ExoPlayer. `videoId` is the movie uuid,
+// or the EPISODE uuid when isEpisode is true. Nothing in the Android app needs to change.
+async function playVod(tvId, videoId, isEpisode, info) {
+  const tv = tvs.get(tvId);
+  if (!tv) throw Object.assign(new Error('TV not found on the network.'), { status: 404 });
+  const id = String(videoId || '').trim();
+  if (!id) throw Object.assign(new Error('No video id to play.'), { status: 400 });
+  const frame = { cmd: 'playVod', videoId: id, isEpisode: !!isEpisode };
+  const title = (info && info.title) || '';
+  if (DRY_RUN) {
+    console.log(`DRY_RUN playVod -> ${tvName(tv)} at ${tv.host}:${tv.port}: ${JSON.stringify(frame)}`);
+    return { dryRun: true };
+  }
+  const conn = await authedConn(tv);
+  sendJson(conn, frame);
+  console.log(`playVod -> ${tvName(tv)}: ${isEpisode ? 'episode' : 'movie'} ${id}${title ? ` (${title})` : ''}`);
+  // Record it locally too; the box's own push confirms it a moment later.
+  setNowPlaying(tvId, {
+    channelId: '',
+    channelName: title,
+    vod: { videoId: id, isEpisode: !!isEpisode, type: (info && info.type) || '' },
+    number: null,
+    xmltvId: '',
+    source: 'remote',
+  });
+  return { nowPlayingBefore: conn.hello && conn.hello.nowPlaying || '' };
+}
+
 // ---------- pairing: the TV shows a 6-digit code once it sees an auth with no valid token/code ----------
 const pending = new Map(); // tv id -> { conn, timer }
 function dropPending(id) {
@@ -363,6 +397,6 @@ function startLink(tv, why) {
 }
 
 module.exports = {
-  startDiscovery, listTvs, setName, play, pairStart, pairConfirm, unpair,
+  startDiscovery, listTvs, setName, play, playVod, pairStart, pairConfirm, unpair,
   getNowPlaying, setNowPlaying, onNowPlaying, startLink, stopLink,
 };

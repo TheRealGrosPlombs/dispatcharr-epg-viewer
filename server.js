@@ -42,6 +42,7 @@ function readJson(req) {
 }
 const json = (res, code, obj) => send(res, code, JSON.stringify(obj), 'application/json');
 const cfgUrl = () => (process.env.MQTT_URL || '').trim();
+const SEARCH_MODE = (process.env.SEARCH_MODE || 'all').toLowerCase() === 'typed' ? 'typed' : 'all';
 
 // /api/tvs...  -- list AerioTV boxes, pair, rename, and play a channel on one.
 async function handleTvs(req, res, u) {
@@ -66,9 +67,68 @@ async function handleTvs(req, res, u) {
       nowplaying.refresh(id).catch(e => console.error('HA publish failed:', e.message));
       return json(res, 200, { ok: true, channel: hit.name });
     }
+    // VOD: the TV resolves the stream from the uuid alone (movie uuid, or episode uuid with
+    // isEpisode), so nothing needs to be in the box's synced catalogue for this to work.
+    if (action === 'play-vod') {
+      const videoId = String(body.videoId || '').trim();
+      if (!videoId) return json(res, 400, { error: 'Missing videoId.' });
+      const r = await remote.playVod(id, videoId, !!body.isEpisode, { title: body.title || '', type: body.type || '' });
+      nowplaying.refresh(id).catch(e => console.error('HA publish failed:', e.message));
+      return json(res, 200, { ok: true, title: body.title || '', dryRun: !!r.dryRun });
+    }
     return send(res, 404, 'Not found');
   } catch (e) {
     return json(res, e.status || (e.needsPairing ? 409 : 502), { error: e.message, needsPairing: !!e.needsPairing });
+  }
+}
+
+// /api/vod/...  -- browse, search and describe the Dispatcharr VOD catalogue.
+// Only these paths reach Dispatcharr: the route names and ids are validated, and no caller-supplied
+// URL is ever fetched, so this cannot be used as a proxy.
+async function handleVod(req, res, u) {
+  if (req.method !== 'GET') return send(res, 405, 'Method not allowed');
+  const p = u.pathname;
+  const q = u.searchParams;
+  try {
+    if (p === '/api/vod/categories') return json(res, 200, { categories: await dispatcharr.vodCategories() });
+
+    if (p === '/api/vod/all' || p === '/api/vod/movies' || p === '/api/vod/series') {
+      const type = p === '/api/vod/movies' ? 'movie' : p === '/api/vod/series' ? 'series'
+                 : (q.get('type') === 'movie' || q.get('type') === 'series' ? q.get('type') : 'all');
+      const wantDeep = q.get('deep') === '1' || SEARCH_MODE === 'typed';
+      const r = await dispatcharr.vodList({
+        type,
+        search: (q.get('search') || '').slice(0, 200),
+        category: (q.get('category') || '').slice(0, 200),
+        page: parseInt(q.get('page') || '1', 10) || 1,
+        pageSize: q.get('page_size'),
+        deep: wantDeep,
+      });
+      return json(res, 200, r);
+    }
+
+    const eps = /^\/api\/vod\/series\/([^/]+)\/episodes$/.exec(p);
+    if (eps) return json(res, 200, { episodes: await dispatcharr.vodEpisodes(decodeURIComponent(eps[1])) });
+
+    if (p === '/api/vod/item') {
+      const type = q.get('type') === 'series' ? 'series' : 'movie';
+      return json(res, 200, await dispatcharr.vodItem(type, q.get('id')));
+    }
+
+    if (p === '/api/vod/image') {
+      const img = await dispatcharr.vodImage({
+        logoId: q.get('logo') || '',
+        type: q.get('type') === 'series' ? 'series' : 'movie',
+        id: q.get('id') || '',
+      });
+      res.writeHead(200, { 'Content-Type': img.type, 'Content-Length': img.body.length,
+                           'Cache-Control': 'private, max-age=86400' });
+      return res.end(img.body);
+    }
+
+    return send(res, 404, 'Not found');
+  } catch (e) {
+    return json(res, e.status || 502, { error: e.message });
   }
 }
 
@@ -76,13 +136,18 @@ const server = http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://localhost');
 
   if (u.pathname === '/api/tvs' || u.pathname.startsWith('/api/tvs/')) return handleTvs(req, res, u);
+  if (u.pathname === '/api/vod' || u.pathname.startsWith('/api/vod/')) return handleVod(req, res, u);
 
   if (u.pathname === '/' || u.pathname === '/index.html') {
     return send(res, 200, fs.readFileSync(INDEX), 'text/html; charset=utf-8');
   }
 
   if (u.pathname === '/api/config') {
-    return send(res, 200, JSON.stringify({ defaultUrl: DEFAULT_EPG_URL }), 'application/json');
+    return send(res, 200, JSON.stringify({
+      defaultUrl: DEFAULT_EPG_URL,
+      vodEnabled: dispatcharr.configured(),   // browsable VOD needs the API key; no key is ever sent
+      searchMode: SEARCH_MODE,
+    }), 'application/json');
   }
 
   if (u.pathname === '/api/now') {
@@ -140,6 +205,8 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`EPG viewer running on http://0.0.0.0:${PORT}`);
   if (DEFAULT_EPG_URL) console.log(`Default EPG URL: ${DEFAULT_EPG_URL}`);
   console.log(dispatcharr.configured() ? 'Remote play: enabled' : 'Remote play: set DISPATCHARR_API_KEY (and DISPATCHARR_URL) to enable');
+  console.log(dispatcharr.configured() ? `VOD browsing: enabled (search mode: ${SEARCH_MODE})`
+                                      : 'VOD browsing: needs DISPATCHARR_API_KEY (and DISPATCHARR_URL)');
 });
 
 // Say goodbye to Home Assistant so the entities show unavailable while we are down.

@@ -3,6 +3,7 @@
 A small browser-based viewer for the XMLTV guide that [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr) outputs (e.g. `http://192.168.0.154:9191/output/epg`).
 
 - Classic dark EPG grid: channels down the left, time across the top, programs as cells (title + description) sized by duration
+- **Movies & Shows:** browse and search the Dispatcharr VOD catalogue as a poster grid, open a movie or a series' episodes and play them on an AerioTV box
 - Red "now" line, `‹ ›` / `« »` navigation, selectable 2/4/6/12-hour window; tap a program for full details
 - Search **channel names, program titles and program descriptions** (toggle each on/off)
 - Multi-word search (all words must match), highlighted results; tap a result to jump to it in the guide
@@ -10,6 +11,41 @@ A small browser-based viewer for the XMLTV guide that [Dispatcharr](https://gith
 - **Remote play:** send a channel to an [AerioTV](https://github.com/jonzey231/AerioTV-Android) box on your network with one click (see below)
 - **Home Assistant:** publishes what each box is playing (channel, now, next) over MQTT with auto-discovery (see below)
 - You can also open a saved `.xml` file directly
+
+## Movies & Shows (VOD)
+
+The **Movies & Shows** tab browses the same Dispatcharr catalogue AerioTV shows under *On Demand*:
+poster grid, search, category filter, a detail drawer per title, and a season/episode list for series.
+Everything you press **▶** on is played **on the AerioTV box**, not in the browser: Dispatcharr VOD is
+normally MKV behind a one-time 301 session URL, which browsers cannot play reliably. A remux or
+transcode proxy would be a different, much bigger project.
+
+It needs the same `DISPATCHARR_API_KEY` as remote play, because browsing reads
+`/api/vod/all/`, `/api/vod/movies/`, `/api/vod/series/`, `/api/vod/episodes/` and
+`/api/vod/categories/` on your Dispatcharr. Posters are relayed through this server
+(`/api/vod/image?type=movie&id=…`) so a phone never has to reach a loopback or provider-CDN URL.
+
+How playback works, with no change to the AerioTV app: the viewer sends the companion remote's own VOD
+command, `{"cmd":"playVod","videoId":"<uuid>","isEpisode":false}` (or `true` with an episode's
+uuid). The box resolves the stream from the uuid alone, so a title that is not in its synced
+catalogue still plays — only the on-screen title falls back to "On Demand".
+
+Search matches **titles** by default (the `/api/vod/all/` path, which is also what browse uses). Tick
+**Match descriptions** (or set `SEARCH_MODE=typed`) to search the movies and series lists instead,
+which also match plot text and genres. Categories are pinned to their type (`name|movie` /
+`name|series`) because Dispatcharr splits on the last pipe and provider groups are literally named
+things like `|DE| NETFLIX`.
+
+If you would rather keep the catalogue out of the guide, leave `DISPATCHARR_API_KEY` unset: the tab
+then says so and the guide behaves exactly as before.
+
+Check the API from a shell before blaming the browser:
+
+```bash
+curl -s localhost:7421/api/vod/categories | head -c 300
+curl -s "localhost:7421/api/vod/all?page=1&page_size=5"
+curl -s "localhost:7421/api/vod/all?search=matrix&page=1"
+```
 
 ## Why a server?
 
@@ -115,7 +151,9 @@ Display"): channel, now playing with a live progress bar, next up and a clock, a
 | `PORT` | `7421` | Port to listen on |
 | `EPG_URL` | empty | Pre-filled EPG URL |
 | `DISPATCHARR_URL` | origin of `EPG_URL` | Dispatcharr base URL, e.g. `http://192.168.0.154:9191` |
-| `DISPATCHARR_API_KEY` | empty | Enables remote play (channel lookup) |
+| `DISPATCHARR_API_KEY` | empty | Enables remote play (channel lookup) and the Movies & Shows tab |
+| `SEARCH_MODE` | `all` | `all` searches titles via `/api/vod/all/`; `typed` searches movies+series (names, descriptions, genres) |
+| `DRY_RUN` | off | Set to `1` to log the `playVod` frame instead of sending it — lets you exercise the VOD UI with no TV present |
 | `DATA_DIR` | `./data` | Where pairing tokens and TV names are stored |
 | `MANUAL_TVS` | empty | Fallback if mDNS can't find a box: `Bedroom=192.168.0.50:41234` (the port changes whenever AerioTV restarts) |
 | `ALLOW_ANY_HOST` | off | Set to `1` to allow non-LAN EPG URLs (by default only private/local hosts can be fetched) |
@@ -128,4 +166,5 @@ Display"): channel, now playing with a live progress bar, next up and a clock, a
 | `EPG_CACHE_MS` | `600000` | How long the server-side parsed guide is cached |
 | `ENV_FILE` | not set | Comma-separated list of settings files, replacing the default `.env` + `/etc/epg-viewer.env` |
 
-Do not expose this server to the internet: anyone who can reach it can change channels on your paired TVs.
+Do not expose this server to the internet: anyone who can reach it can change channels on your paired TVs
+and start movies on them.

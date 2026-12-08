@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>EPG Viewer</title>
+<title>EPG &amp; VOD Viewer</title>
 <style>
   :root { --bg:#000; --panel:#0d0f14; --line:#23262e; --text:#e8eaf0; --dim:#8d94a3; --accent:#4da3ff;
           --live:#ff4d4d; --cell:#12161d; --cellhi:#1b2331; --chw:150px; --rowh:78px; }
@@ -88,6 +88,40 @@
   #sheet h3 { margin:6px 0 2px; font-size:20px; }
   #sheet .sub { color:var(--accent); margin-bottom:8px; }
   #sheet p { margin:8px 0 14px; white-space:pre-wrap; }
+
+  /* ---------- Guide / Movies & Shows switch ---------- */
+  .tabs { display:flex; flex:none; background:#151922; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .tabs button { border-radius:0; background:transparent; color:var(--dim); padding:8px 11px; font-size:13px; white-space:nowrap; }
+  .tabs button.on { background:var(--accent); color:#fff; }
+
+  /* ---------- VOD grid ---------- */
+  #vodgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(134px,1fr)); gap:12px; padding:12px; }
+  @media (max-width:600px) { #vodgrid { grid-template-columns:repeat(auto-fill,minmax(102px,1fr)); gap:8px; padding:8px; } }
+  .card { cursor:pointer; min-width:0; }
+  .card .poster { position:relative; aspect-ratio:2/3; background:#141821; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+  .card .poster img { width:100%; height:100%; object-fit:cover; display:block; }
+  .card .poster .ph { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#2f3644; font-size:28px; }
+  .card .poster .ty { position:absolute; top:4px; left:4px; background:rgba(0,0,0,.72); border:1px solid var(--line); color:var(--text);
+                      font-size:9px; letter-spacing:.05em; text-transform:uppercase; padding:1px 5px; border-radius:4px; }
+  .card:hover .poster, .card:focus .poster { border-color:var(--accent); }
+  .card .nm { font-size:12px; font-weight:600; margin-top:5px; line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .card .mt { color:var(--dim); font-size:11px; }
+
+  /* ---------- VOD drawer ---------- */
+  #sheet .vhead { display:flex; gap:12px; }
+  #sheet .vhead .poster { width:96px; flex:none; aspect-ratio:2/3; border-radius:8px; overflow:hidden; border:1px solid var(--line); background:#141821; }
+  #sheet .vhead .poster img { width:100%; height:100%; object-fit:cover; display:block; }
+  #sheet .vhead .grow { min-width:0; flex:1; }
+  #sheet .vhead h3 { margin:0 0 4px; }
+  .chips { display:flex; gap:6px; flex-wrap:wrap; margin:6px 0 10px; }
+  .chip { background:#1b2130; border:1px solid var(--line); border-radius:999px; padding:2px 8px; font-size:11px; color:var(--dim); }
+  .season { margin:12px 0 4px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+  .ep { display:flex; gap:8px; align-items:center; border-top:1px solid var(--line); padding:7px 0; }
+  .ep .n { color:var(--dim); font-size:12px; width:2.4em; flex:none; }
+  .ep .t { flex:1; font-size:13px; min-width:0; }
+  .ep .t small { display:block; color:var(--dim); font-size:11px; }
+  .ep button { padding:4px 10px; font-size:12px; }
+  .spin { color:var(--dim); font-size:13px; padding:12px; text-align:center; }
 </style>
 </head>
 <body>
@@ -99,6 +133,7 @@
     <input type="file" id="file" accept=".xml,.xmltv,text/xml,application/xml" hidden>
   </div>
   <div class="row-ui">
+    <div class="tabs" id="modeTabs"><button data-mode="guide" class="on">Guide</button><button data-mode="vod">Movies &amp; Shows</button></div>
     <input type="search" id="q" placeholder="Search channels, programs, descriptions…" disabled>
     <button class="secondary" id="srcBtn" title="Source URL / file">⚙ Source</button>
     <select id="tvSel" title="Send channels to this AerioTV"><option value="">No TV found</option></select>
@@ -123,6 +158,13 @@
     <label class="chk"><input type="checkbox" id="hidePast" checked> Hide finished</label>
     <span class="chk">Tap a result to jump to it in the guide</span>
   </div>
+  <div class="row-ui hidden" id="vodRow">
+    <select id="vodType" title="Show movies, shows or both">
+      <option value="all">All titles</option><option value="movie">Movies</option><option value="series">Shows</option>
+    </select>
+    <select id="vodCat" title="Category"><option value="">All categories</option></select>
+    <label class="chk"><input type="checkbox" id="vodDeep" title="Also match plot descriptions and genres (slower)"> Match descriptions</label>
+  </div>
   <div class="row-ui"><span id="status">Open ⚙ Source, enter your Dispatcharr EPG URL and press Load.</span></div>
 </header>
 <div id="view"></div>
@@ -140,6 +182,12 @@ let ws = 0;                    // window start (ms)
 let forceCh = null;            // channel id to show even if it has no data in window
 let lastResults = [], shown = 0;
 const PAGE = 100;
+
+/* guide or Movies & Shows */
+let mode = 'guide';
+const vod = { type: 'all', cat: '', catLabel: '', search: '', deep: false,
+              page: 1, items: [], count: 0, hasMore: true, loading: false, req: 0, cats: null };
+let vodShown = 0;
 
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function setStatus(msg, err) { statusEl.textContent = msg; statusEl.className = err ? 'err' : ''; }
@@ -278,6 +326,7 @@ function resHtml(p, terms) {
 function currentTerms() { return $('q').value.trim().toLowerCase().split(/\s+/).filter(Boolean); }
 
 function render() {
+  if (mode !== 'guide') return;
   const terms = currentTerms();
   const searching = terms.length > 0;
   $('navRow').classList.toggle('hidden', searching);
@@ -340,6 +389,11 @@ $('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSh
 document.addEventListener('keydown', e => e.key === 'Escape' && closeSheet());
 
 view.addEventListener('click', e => {
+  if (mode === 'vod') {
+    const card = e.target.closest('.card');
+    if (card) openVodDrawer(vod.items[+card.dataset.i]);
+    return;
+  }
   const pb = e.target.closest('.play');
   if (pb) return playOn(channels.get(pb.dataset.play));
   const cell = e.target.closest('.cell');
@@ -348,6 +402,11 @@ view.addEventListener('click', e => {
   if (!res) return;
   if (res.dataset.pi !== undefined) { const p = progs[+res.dataset.pi]; goTo(p.ch.id, p); }
   else goTo(res.dataset.ch, null);
+});
+// Infinite scroll for the VOD grid: fetch the next page before the user reaches the bottom.
+view.addEventListener('scroll', () => {
+  if (mode !== 'vod' || vod.loading || !vod.hasMore) return;
+  if (view.scrollTop + view.clientHeight > view.scrollHeight - 600) vodFetch(false);
 });
 
 /* ---------- loading ---------- */
@@ -389,9 +448,264 @@ $('bDayFwd').onclick = () => shift(86400000);
 $('hours').onchange = () => renderGrid(false);
 $('hideEmpty').onchange = () => renderGrid(true);
 let timer;
-$('q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(render, 200); });
+$('q').addEventListener('input', () => {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    if (mode === 'vod') { vod.search = $('q').value.trim(); vodFetch(true); }
+    else render();
+  }, 250);
+});
 ['sCh', 'sTitle', 'sDesc', 'hidePast'].forEach(id => $(id).addEventListener('change', render));
-setInterval(() => { if (channels.size && !currentTerms().length) renderGrid(true); }, 60000);
+setInterval(() => { if (mode === 'guide' && channels.size && !currentTerms().length) renderGrid(true); }, 60000);
+
+/* ---------- Movies & Shows (Dispatcharr VOD) ---------- */
+// Browse and search the catalogue through this server (/api/vod/*), which attaches the API key.
+// Playback always happens on the AerioTV box: Dispatcharr VOD is usually MKV behind a one-time 301
+// session URL, which browsers cannot play reliably.
+const vodTypeSel = $('vodType'), vodCatSel = $('vodCat');
+
+const fmtDur = secs => {
+  const m = Math.round((Number(secs) || 0) / 60);
+  if (!m) return '';
+  return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+};
+
+function vodUrl(reset) {
+  if (reset) { vod.page = 1; vod.items = []; vod.hasMore = true; }
+  const p = new URLSearchParams();
+  p.set('page', vod.page);
+  p.set('page_size', 100);
+  if (vod.search) p.set('search', vod.search);
+  if (vod.cat) p.set('category', vod.cat);
+  if (vod.deep) p.set('deep', '1');
+  const path = vod.type === 'movie' ? '/api/vod/movies' : vod.type === 'series' ? '/api/vod/series' : '/api/vod/all';
+  return `${path}?${p}`;
+}
+
+async function vodFetch(reset) {
+  if (!reset && (vod.loading || !vod.hasMore)) return;
+  if (reset) { vod.items = []; vod.page = 1; vod.hasMore = true; }
+  const seq = ++vod.req;
+  vod.loading = true;
+  if (!vod.items.length) view.innerHTML = '<div class="nodata">Loading movies and shows…</div>';
+  try {
+    const r = await fetch(vodUrl(reset));
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    if (seq !== vod.req) return;
+    vod.items = vod.items.concat(j.items || []);
+    vod.count = j.count || vod.items.length;
+    vod.hasMore = !!j.hasMore;
+    vod.page = (parseInt(j.page, 10) || vod.page) + 1;
+    renderVod(reset);
+    const label = vod.type === 'movie' ? 'movies' : vod.type === 'series' ? 'shows' : 'titles';
+    setStatus(`${vod.count.toLocaleString()} ${label}` +
+      (vod.search ? ` matching “${vod.search}”` : '') +
+      (vod.catLabel ? ` in ${vod.catLabel}` : '') +
+      (j.mode === 'deep' ? ' · names, descriptions and genres' : ''));
+  } catch (e) {
+    if (seq !== vod.req) return;
+    vod.hasMore = false;
+    view.innerHTML = `<div class="nodata">${esc(e.message)}</div>`;
+    setStatus(e.message, true);
+  } finally {
+    if (seq === vod.req) vod.loading = false;
+  }
+}
+
+function vodCard(it, i) {
+  const d = document.createElement('div');
+  d.className = 'card';
+  d.dataset.i = i;
+  d.innerHTML = `<div class="poster"><div class="ph">🎞</div>` +
+    (it.poster ? `<img loading="lazy" src="${esc(it.poster)}" alt="" onerror="this.remove()">` : '') +
+    `<span class="ty">${it.type === 'series' ? 'Show' : 'Movie'}</span></div>` +
+    `<div class="nm">${esc(it.name || '(untitled)')}</div>` +
+    `<div class="mt">${esc([it.year, it.rating].filter(Boolean).join(' · '))}</div>`;
+  return d;
+}
+
+// Append new cards rather than rebuilding, so infinite scroll keeps the scroll position.
+function renderVod(reset) {
+  if (mode !== 'vod') return;
+  if (reset || !$('vodgrid')) {
+    view.innerHTML = '<div id="vodgrid"></div><div id="vodend"></div>';
+    vodShown = 0;
+    view.scrollTop = 0;
+  }
+  const grid = $('vodgrid');
+  const frag = document.createDocumentFragment();
+  for (let i = vodShown; i < vod.items.length; i++) frag.appendChild(vodCard(vod.items[i], i));
+  grid.appendChild(frag);
+  vodShown = vod.items.length;
+  $('vodend').innerHTML = vod.items.length
+    ? (vod.hasMore ? '<div class="spin">Loading more…</div>' : '')
+    : '<div class="nodata">Nothing found.</div>';
+}
+
+async function loadVodCats() {
+  if (vod.cats) return;
+  try {
+    const r = await fetch('/api/vod/categories');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    vod.cats = j.categories || [];
+    const groups = { movie: [], series: [], '': [] };
+    for (const c of vod.cats) (groups[c.type] || groups['']).push(c);
+    const opts = list => list.map(c =>
+      `<option value="${esc(c.name + (c.type ? '|' + c.type : ''))}">${esc(c.name)}</option>`).join('');
+    vodCatSel.innerHTML = '<option value="">All categories</option>' +
+      (groups.movie.length ? `<optgroup label="Movies">${opts(groups.movie)}</optgroup>` : '') +
+      (groups.series.length ? `<optgroup label="Shows">${opts(groups.series)}</optgroup>` : '') +
+      (groups[''].length ? `<optgroup label="Other">${opts(groups[''])}</optgroup>` : '');
+  } catch (e) {
+    vodCatSel.innerHTML = '<option value="">Categories unavailable</option>';
+  }
+}
+
+const vodMeta = it => [it.year, it.type === 'series' ? 'Series' : 'Movie', it.rating,
+  it.duration ? fmtDur(it.duration) : '', it.genre].filter(Boolean).map(esc).join(' · ');
+
+async function openVodDrawer(it) {
+  if (!it) return;
+  $('sheetBox').innerHTML = `<div class="vhead">
+      <div class="poster">${it.poster ? `<img src="${esc(it.poster)}" alt="" onerror="this.remove()">` : ''}</div>
+      <div class="grow">
+        <h3>${esc(it.name || '(untitled)')}</h3>
+        <div class="meta">${vodMeta(it)}</div>
+        <div class="chips" id="vodChips"></div>
+        ${it.type === 'movie' ? '<button id="vodPlay">▶ Play on TV</button> ' : ''}
+        <button class="secondary" id="vodLink" title="Deep link for a phone that has AerioTV installed">Copy link</button>
+      </div></div>
+    <p>${it.description ? esc(it.description) : '<span class="meta">No description.</span>'}</p>
+    <div id="vodEps"></div>
+    <div style="margin-top:12px"><button class="secondary" id="closeSheet">Close</button></div>`;
+  $('sheet').classList.add('open');
+  $('closeSheet').onclick = closeSheet;
+
+  const playBtn = $('vodPlay');
+  if (playBtn) playBtn.onclick = () => playVodOn({ uuid: it.uuid, isEpisode: false, title: it.name, type: 'movie' }, playBtn);
+
+  const linkBtn = $('vodLink');
+  if (linkBtn) linkBtn.onclick = async () => {
+    const url = `aeriotv://vodplay/${encodeURIComponent(it.uuid)}`;
+    try { await navigator.clipboard.writeText(url); linkBtn.textContent = 'Copied'; }
+    catch { linkBtn.textContent = url; }
+  };
+
+  if (it.type === 'series') loadEpisodes(it);
+  loadVodExtra(it);
+}
+
+async function loadVodExtra(it) {
+  try {
+    const r = await fetch(`/api/vod/item?type=${it.type}&id=${encodeURIComponent(it.id)}`);
+    const j = await r.json().catch(() => ({}));
+    const info = r.ok && j.providerInfo;
+    const chips = $('vodChips');
+    if (!info || !chips) return;
+    const bits = [];
+    const cast = Array.isArray(info.cast) ? info.cast.join(', ') : info.cast;
+    if (cast) bits.push(cast.slice(0, 120));
+    if (info.director) bits.push(`dir. ${info.director}`);
+    if (info.runtime) bits.push(fmtDur(info.runtime));
+    String(info.genre || '').split(',').map(g => g.trim()).filter(Boolean).slice(0, 3).forEach(g => bits.push(g));
+    chips.innerHTML = bits.filter(Boolean).map(b => `<span class="chip">${esc(b)}</span>`).join('');
+    // A provider plot is often longer than the list row's description: prefer it when it is.
+    if (info.plot && info.plot.length > (it.description || '').length && $('sheet').classList.contains('open')) {
+      const p = $('sheetBox').querySelector('p');
+      if (p) p.textContent = info.plot;
+    }
+  } catch { /* optional detail: ignore */ }
+}
+
+async function loadEpisodes(it) {
+  const box = $('vodEps');
+  if (!box) return;
+  box.innerHTML = '<div class="spin">Loading episodes…</div>';
+  try {
+    const r = await fetch(`/api/vod/series/${encodeURIComponent(it.id)}/episodes`);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    const eps = j.episodes || [];
+    if (!eps.length) { box.innerHTML = '<div class="spin">No episodes listed for this show.</div>'; return; }
+    let season = null, html = '';
+    for (const e of eps) {
+      const s = e.season === null ? 0 : e.season;
+      if (s !== season) { season = s; html += `<div class="season">${s ? 'Season ' + s : 'Episodes'}</div>`; }
+      html += `<div class="ep"><span class="n">${e.episode ?? '·'}</span>
+        <span class="t">${esc(e.name || 'Episode ' + (e.episode ?? ''))}<small>${esc(e.duration ? fmtDur(e.duration) : '')}</small></span>
+        <button data-uuid="${esc(e.uuid)}" data-title="${esc(e.name || '')}"${e.uuid ? '' : ' disabled'}>▶</button></div>`;
+    }
+    box.innerHTML = html;
+    for (const b of box.querySelectorAll('button[data-uuid]')) {
+      b.onclick = () => playVodOn({ uuid: b.dataset.uuid, isEpisode: true, title: b.dataset.title, type: 'series' }, b);
+    }
+  } catch (e) {
+    box.innerHTML = `<div class="spin errmsg">${esc(e.message)}</div>`;
+  }
+}
+
+async function playVodOn(target, btn) {
+  const tv = curTv();
+  if (!target || !target.uuid) return setStatus('This item has no playable id.', true);
+  if (!tv) return setStatus('No TV selected.', true);
+  if (!tv.paired) { setStatus(`${tv.name} is not paired yet.`, true); return openTvDialog(); }
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  setStatus(`Starting ${target.title || 'video'} on ${tv.name}…`);
+  try {
+    const j = await api(`/api/tvs/${encodeURIComponent(tv.id)}/play-vod`,
+      { videoId: target.uuid, isEpisode: !!target.isEpisode, title: target.title || '', type: target.type || '' });
+    setStatus(j.dryRun ? `DRY_RUN: would start ${target.title || 'video'} on ${tv.name}.`
+                       : `Playing ${j.title || target.title || 'video'} on ${tv.name}.`);
+  } catch (e) {
+    setStatus(e.message, true);
+    if (e.needsPairing) { await refreshTvs(); openTvDialog(); }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+
+/* ---------- switching between the guide and the catalogue ---------- */
+function setMode(next) {
+  mode = next === 'vod' ? 'vod' : 'guide';
+  try { localStorage.setItem('viewMode', mode); } catch {}
+  for (const b of document.querySelectorAll('#modeTabs button')) b.classList.toggle('on', b.dataset.mode === mode);
+  $('vodRow').classList.toggle('hidden', mode !== 'vod');
+  $('srcBtn').classList.toggle('hidden', mode === 'vod');
+  $('q').placeholder = mode === 'vod' ? 'Search movies and shows…' : 'Search channels, programs, descriptions…';
+  if (mode === 'vod') {
+    $('navRow').classList.add('hidden');
+    $('searchRow').classList.add('hidden');
+    $('q').disabled = false;   // the catalogue is searched on the server, no guide needed
+    loadVodCats();
+    vodFetch(true);
+  } else {
+    $('q').disabled = !channels.size;
+    if (channels.size) render();
+    else view.innerHTML = '';
+  }
+}
+
+for (const b of document.querySelectorAll('#modeTabs button')) b.onclick = () => setMode(b.dataset.mode);
+vodTypeSel.onchange = () => {
+  vod.type = vodTypeSel.value;
+  if (vod.cat) {
+    const ct = vod.cat.split('|').pop();
+    if (vod.type !== 'all' && ct !== vod.type) { vod.cat = ''; vod.catLabel = ''; vodCatSel.value = ''; }
+  }
+  vodFetch(true);
+};
+vodCatSel.onchange = () => {
+  const v = vodCatSel.value;
+  vod.cat = v;
+  vod.catLabel = v ? v.split('|').slice(0, -1).join('|') || v : '';
+  const ct = v ? v.split('|').pop() : '';
+  if (ct === 'movie' || ct === 'series') { vod.type = ct; vodTypeSel.value = ct; }
+  vodFetch(true);
+};
+$('vodDeep').onchange = () => { vod.deep = $('vodDeep').checked; vodFetch(true); };
 
 /* ---------- remote play (AerioTV boxes) ---------- */
 let tvList = [], playEnabled = false;
@@ -486,7 +800,13 @@ setInterval(() => { if (!$('sheet').classList.contains('open')) refreshTvs(); },
   let saved = ''; try { saved = localStorage.getItem('epgUrl') || ''; } catch {}
   let def = ''; try { def = (await (await fetch('/api/config')).json()).defaultUrl; } catch {}
   $('url').value = saved || def;
-  if ($('url').value) load(); else $('srcRow').classList.remove('hidden');
+  // ?mode=vod / ?mode=guide open straight into one tab and skip loading the guide when it is not
+  // shown (a large guide takes a few seconds to parse, which nobody wants to wait for on the way to VOD).
+  let startMode = '';
+  try { startMode = new URLSearchParams(location.search).get('mode') || localStorage.getItem('viewMode') || ''; } catch {}
+  if (startMode === 'vod') setMode('vod');
+  else if ($('url').value) load();
+  else $('srcRow').classList.remove('hidden');
 })();
 </script>
 </body>
