@@ -1,4 +1,10 @@
-# Dispatcharr VOD Viewer — plan (no code yet)
+# Dispatcharr VOD Viewer — plan
+
+> **Status: built, on branch `vod` of `dispatcharr-epg-viewer`.** It became a second tab of the EPG
+> viewer rather than a new repo (same server, port **7421**, guide untouched), branching off
+> `remote-play-HA`. Steps 1–7 below were all done; the §9 open decision was resolved as **TV-only
+> playback**. Facts that turned out differently from this plan are listed in `AGENTS.md` §13 —
+> notably `duration_secs`, the poster trailing slash, category filtering by name, and `actors`.
 
 Goal: a small LAN server, like `dispatcharr-epg-viewer`, that lets you **browse, search and play
 Dispatcharr VOD (movies / TV shows / episodes) on an AerioTV box** from a PC, phone or iPad browser.

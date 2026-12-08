@@ -182,7 +182,10 @@ function normalizeVod(row, hint) {
     uuid: row.uuid || '',
     name: row.name || '',
     year: row.year || null,
-    rating: row.rating === 0 || row.rating === '0' || row.rating === '0.0' ? '' : (row.rating || ''),
+    rating: (() => {
+      const n = Number(row.rating);
+      return Number.isFinite(n) && n > 0 ? String(Math.round(n * 10) / 10) : '';
+    })(),
     genre: row.genre || '',
     duration: durationOf(row),
     description: row.description || props.plot || '',

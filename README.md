@@ -37,7 +37,8 @@ which also match plot text and genres. Categories are pinned to their type (`nam
 things like `|DE| NETFLIX`.
 
 If you would rather keep the catalogue out of the guide, leave `DISPATCHARR_API_KEY` unset: the tab
-then says so and the guide behaves exactly as before.
+then says so and the guide behaves exactly as before. `http://<ip-of-that-machine>:7421/?mode=vod`
+opens straight into the catalogue without loading the guide first.
 
 Check the API from a shell before blaming the browser:
 

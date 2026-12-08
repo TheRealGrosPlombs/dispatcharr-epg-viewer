@@ -1,5 +1,12 @@
 # AGENTS.md — dispatcharr-vod-viewer
 
+> **Implemented on branch `vod` of `dispatcharr-epg-viewer`, not as a separate repo.**
+> The VOD work landed inside the EPG viewer as a second tab ("Movies & Shows") off
+> `remote-play-HA`, default port **7421**, nothing removed from the guide. The module map below
+> therefore reads: `dispatcharr.js` = VOD client + channel lookup, `remote.js` = + `playVod`,
+> `server.js` = guide + `/api/vod/*` + `/api/tvs/:id/play-vod`, `index.html` = guide + catalogue.
+> See "Wire facts verified on this build" at the end before trusting any shape in §5.
+
 Build a small LAN-only Node server that browses, searches and plays **Dispatcharr VOD**
 (movies, series, episodes) on **AerioTV** Android TV boxes from a normal web browser.
 
@@ -359,3 +366,42 @@ Startup log, in the EPG viewer's tone: port, Dispatcharr base (host only, never 
 4. `README.md` covers run, Docker (`--network host`), pairing, the env table, and the
    "AerioTV must be in the foreground" caveat.
 5. `git log` shows the build steps; `node_modules/` and `data/` are ignored; nothing secret is committed.
+
+---
+
+## 13. Wire facts verified on this build (supersede §5 where they differ)
+
+Probed against the live Dispatcharr at `192.168.0.154:9191` (112,946 titles, 19,833 series, 608
+categories) and a mock companion host on 2026-12-07. Every point below was observed, not inferred:
+
+1. **Runtime is `duration_secs`**, not `duration` — for movies, for `/api/vod/all/` rows (which also
+   carry a `duration: null`) and for episodes. Series have no runtime.
+2. `/api/vod/all/` rows carry `content_type: "movie"|"series"` and a nested
+   `logo {id, name, url, cache_url}`. On that endpoint `custom_properties` is a **JSON string**
+   (`"{\"youtube_trailer\": …}"`), while the typed list endpoints send an **object**. Parse both.
+   `custom_properties.category_id` is a string (`"676"`).
+3. **Posters:** `GET /api/vod/movies/<numeric id>/image/` works (JPEG) — the **trailing slash matters**,
+   without it the same URL 404s. With a `<uuid>` instead of an id it answers **200 `text/html`** (the
+   SPA shell), so check `Content-Type`, not the status. `logo.cache_url` →
+   `GET /api/vod/vodlogos/<logo id>/cache/` also returns the JPEG and needs no key; it is the fallback
+   this build uses when the provider image is missing. `POST /api/vod/...` is 405.
+4. **`category=` filters by NAME, not id** (`category=64` → 0 results, `category=4K NETFLIX MOVIES`
+   → 38). The typed form `name|movie` works; keep pinning it.
+5. **Search:** `/api/vod/all/?search=matrix` → 26 (names only). `/api/vod/movies/?search=matrix` → 26,
+   `/api/vod/series/?search=matrix` → 1 (names, descriptions, genres). `SEARCH_MODE=typed` / the UI's
+   "Match descriptions" merges the two typed lists; `deep=1` on `/api/vod/all` does the same per request.
+6. **`/api/vod/episodes/`** without `series=` ignores the filter and returns **every** episode (663 here).
+   With `series=36164` it correctly returns that show's 10. Rows carry `uuid`, `season_number`,
+   `episode_number`, `duration_secs`, `description`.
+7. **`provider-info`** (movies): `plot`, `description`, `genre`, `director`, **`actors`** (there is no
+   `cast`), `duration_secs`, `youtube_trailer`, `backdrop_path`. Series: `description`, `genre`,
+   `rating`, `episodes[]`. It is cheap enough to call per drawer open.
+8. **`/api/vod/categories/`** rows look like `{id, name, category_type, m3u_accounts[]}`; ids are not
+   usable for filtering (see 4).
+9. **Pagination `next` links carry the internal hostname without the port**
+   (`http://192.168.0.154/api/vod/series/?page=2…`), so re-base every `next` on `DISPATCHARR_URL`.
+   `page_size` is clamped to 100 (asking for 1000 returns 100).
+10. Ratings are floats (`7.068`) — round for display. A rating of `0.0` means "unknown".
+11. The `playVod` frame was confirmed byte-for-byte against a mock companion host:
+    `{"cmd":"playVod","videoId":"80eaf118-…","isEpisode":true}`. It has **not** been exercised
+    against a real TV yet (that needs someone pressing Pair and watching the screen).
