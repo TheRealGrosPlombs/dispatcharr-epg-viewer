@@ -1,0 +1,356 @@
+# Cheap Yellow Display (ESP32-2432S028R) wall panel for the EPG viewer's now-playing state.
+# Reference draft - merge into the existing ESPectre Bureau config, keeping your own blocks.
+#
+# The backlight is a single GPIO (21), so it can be either a switch or a PWM light, not both:
+# replace the old `display_power` switch with the light + template switch pair below and your
+# on_boot `switch.turn_on: display_power` keeps working unchanged.
+#
+# Data comes straight from the viewer over MQTT (retained JSON), so the panel stays correct even
+# if Home Assistant is down. Get the exact topic from the viewer rather than deriving it:
+#   curl -s http://<viewer>:7421/api/now | python3 -m json.tool
+#   -> tvs[].state_topic   (e.g. epgviewer/2973eea4/state)
+# The key is the box's stable id (mdns txt `id`), not its friendly name.
+
+substitutions:
+  device_name: espectre-bureau
+  friendly_name: ESPectre Bureau
+  tv_key: 2973eea4
+  state_topic: epgviewer/${tv_key}/state
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: 600
+    then:
+      - switch.turn_on: display_power
+
+esp32:
+  variant: esp32
+  board: esp32dev
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM: "64"
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: "ll+LP4d80wUPmYcoKyytcuxEkL/PqsyCV1967WWOcYU="
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Fallback hotspot is open (no password). It only comes up when the board cannot reach the
+  # network and disappears once wifi connects, but anyone in range can join it while it does.
+  ap:
+    ssid: "${device_name} fallback"
+
+captive_portal:
+
+# Same broker Home Assistant uses. The viewer currently connects anonymously, so if your broker
+# allows that, drop the username/password lines entirely.
+mqtt:
+  broker: !secret mqtt_broker
+  username: !secret mqtt_user
+  password: !secret mqtt_pass
+  id: mqtt_client
+  discovery: false          # HA already gets the viewer's entities from the viewer's own discovery
+  on_json_message:
+    - topic: ${state_topic}
+      then:
+        - lambda: |-
+            // x is a const JsonObject in this trigger, so its children are JsonVariantConst.
+            // Declaring them JsonVariant asks ArduinoJson for a const->mutable conversion, which
+            // it rejects at compile time:
+            //   InvalidConversion<JsonVariantConst, JsonVariant>
+            // Every access below is therefore const, and guarded with is<>() because "now",
+            // "next" and "channel.number" are legitimately null when nothing is playing.
+            JsonVariantConst ch  = x["channel"];
+            JsonVariantConst nw  = x["now"];
+            JsonVariantConst nxt = x["next"];
+
+            id(g_channel)  = ch["name"].is<const char *>() ? ch["name"].as<const char *>() : "";
+            id(g_title)    = nw["title"].is<const char *>() ? nw["title"].as<const char *>() : "";
+            // Description/sub-title are deliberately not shown: two 20 px title lines use the
+            // space better than one 24 px line plus a one-line description that always clipped.
+            id(g_next)     = nxt["title"].is<const char *>() ? nxt["title"].as<const char *>() : "";
+            id(g_number)   = ch["number"].is<int>() ? ch["number"].as<int>() : -1;
+            id(g_progress) = nw["progress"].is<int>() ? nw["progress"].as<int>() : 0;
+            id(g_duration) = nw["duration"].is<int>() ? nw["duration"].as<int>() : 0;
+            id(g_playing)  = x["playing"].is<bool>() ? x["playing"].as<bool>() : true;
+            id(g_ready)    = !id(g_title).empty();
+            id(g_t0)       = millis();
+        - component.update: tft
+
+# Wall clock in the corner (time comes from Home Assistant, so no timezone config needed here).
+time:
+  - platform: homeassistant
+    id: ha_time
+
+# ---------- hardware: your buses and backlight ----------
+spi:
+  - id: tft_spi
+    clk_pin: GPIO14
+    mosi_pin: GPIO13
+    miso_pin: GPIO12
+    # data_rate goes on the display (SPI device), not the bus
+  - id: touch_spi
+    clk_pin: GPIO25
+    mosi_pin: GPIO32
+    miso_pin: GPIO39
+
+output:
+  - platform: ledc
+    pin: GPIO21
+    id: backlight_pwm
+    frequency: 2000Hz
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: Display Backlight
+    output: backlight_pwm
+    restore_mode: RESTORE_DEFAULT_ON   # dim level survives reboots, backlight comes back on
+    default_transition_length: 0s
+    gamma_correct: 1.0                 # PWM is linear: 50% in HA is roughly half the light
+
+switch:
+  - platform: template
+    id: display_power
+    name: Display
+    optimistic: true
+    restore_mode: ALWAYS_ON
+    turn_on_action:
+      - light.turn_on: backlight
+    turn_off_action:
+      - light.turn_off: backlight
+
+# ---------- palette: low-key, one muted accent ----------
+color:
+  - { id: c_bg,     hex: "0E1116" }   # near-black, faintly blue
+  - { id: c_text,   hex: "E7EBF0" }   # off-white, never pure white
+  - { id: c_dim,    hex: "8A94A3" }   # secondary text
+  - { id: c_faint,  hex: "5A6472" }   # labels
+  - { id: c_rule,   hex: "232A33" }   # hairlines
+  - { id: c_track,  hex: "1A222B" }   # progress track
+  - { id: c_accent, hex: "6FBFA8" }   # muted sage - the only colour with any pop
+
+# bpp: 4 renders each glyph with 4-bit alpha instead of 1-bit, which is what antialiases the
+# edges (see the `Color::BLACK` background argument on every print call below: AA glyphs blend
+# against a background, and it defaults to pure black rather than this panel's near-black).
+# Costs roughly 4x the glyph flash - a few tens of KB here - and nothing at runtime.
+#
+# Arimo is fetched from Google Fonts at compile time, so flashing from this folder needs no local
+# TTF. Swap each `file:` back to "fonts/Arimo-Regular.ttf" if your config already ships one.
+font:
+  - file: "gfonts://Arimo"
+    id: f12
+    size: 12
+    bpp: 4
+    glyphs: &glyphs " !\"%&'()*+,-./:;°0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÀÂÄÇÉÈÊËÎÏÔÖÙÛÜàâäçéèêëîïôöùûüÿ«»–’…"
+  - file: "gfonts://Arimo"
+    id: f16
+    size: 16
+    bpp: 4
+    glyphs: *glyphs
+  - file: "gfonts://Arimo"
+    id: f20
+    size: 20
+    bpp: 4
+    glyphs: *glyphs
+  - file: "gfonts://Arimo"
+    id: f24
+    size: 24
+    bpp: 4
+    glyphs: *glyphs
+
+globals:
+  - id: g_channel
+    type: std::string
+  - id: g_title
+    type: std::string
+  - id: g_next
+    type: std::string
+  - id: g_number
+    type: int
+    initial_value: "-1"
+  - id: g_progress
+    type: int
+    initial_value: "0"
+  - id: g_duration
+    type: int
+    initial_value: "0"
+  - id: g_playing
+    type: bool
+    initial_value: "true"
+  - id: g_ready
+    type: bool
+    initial_value: "false"
+  - id: g_t0
+    type: uint32_t
+    initial_value: "0"
+
+# ---------- panel ----------
+display:
+  - platform: mipi_spi          # ili9xxx is deprecated (removal 2027.5); mipi_spi is its successor
+    id: tft
+    model: ILI9341
+    spi_id: tft_spi
+    cs_pin: GPIO15
+    dc_pin: GPIO2
+    data_rate: 40MHz
+    rotation: 270       # 90 = landscape the other way up; 270 fixes an upside-down panel
+    invert_colors: false        # flip to true if a clone shows a negative image
+    auto_clear_enabled: false
+    update_interval: 60s        # fallback only: MQTT messages and the 1 s tick drive real updates
+    lambda: |-
+      const int W = it.get_width(), H = it.get_height();
+
+      // ---- text helpers (extracted verbatim by test/lambda-layout.js) -----------
+      // Truncate to a byte budget without cutting a UTF-8 character in half. The cut point can
+      // land inside a multi-byte sequence, and then the byte after the cut is a continuation
+      // (0b10xxxxxx): walk back to that character's lead byte and drop it entirely. Testing
+      // only for trailing continuation bytes is not enough - cutting after a lead byte (the
+      // 0xC3 of é) leaves invalid UTF-8 and the panel draws a box.
+      auto clip = [](const std::string &src, size_t n) {
+        if (src.size() <= n) return src;
+        size_t cut = n;
+        while (cut > 0 && (static_cast<unsigned char>(src[cut]) & 0xC0) == 0x80) cut--;
+        return src.substr(0, cut);
+      };
+
+      // Word-wrap into at most two lines, each within maxb bytes. A single word longer than a
+      // line is clipped rather than pushed to the next line (which would leave line 1 empty).
+      auto wrap2 = [&](const std::string &src, size_t maxb, std::string &l1, std::string &l2) {
+        l1.clear();
+        l2.clear();
+        int line = 0;
+        bool cut = false;
+        size_t i = 0;
+        while (i < src.size() && line < 2) {
+          while (i < src.size() && src[i] == ' ') i++;
+          if (i >= src.size()) break;
+          size_t j = src.find(' ', i);
+          if (j == std::string::npos) j = src.size();
+          std::string w = src.substr(i, j - i);
+          i = j;
+          std::string *cur = (line == 0) ? &l1 : &l2;
+          if (cur->empty() && w.size() > maxb) {           // one word wider than the line
+            *cur = clip(w, maxb);
+            line++;
+            cut = true;
+          } else if (cur->empty() || cur->size() + 1 + w.size() <= maxb) {
+            if (!cur->empty()) *cur += ' ';
+            *cur += w;
+          } else {
+            line++;
+            if (line < 2) {
+              // Re-bind after the increment: `cur` still pointed at line 1, so writing through
+              // it here overwrote the first line with this word and left line 2 empty.
+              std::string *nxt = (line == 0) ? &l1 : &l2;
+              *nxt = (w.size() <= maxb) ? w : clip(w, maxb);
+            } else {
+              cut = true;                                  // a third line was needed: mark it
+            }
+          }
+        }
+        // Say so rather than stopping dead: no room for a third line anywhere on the panel.
+        if (cut) {
+          std::string &last = l2.empty() ? l1 : l2;
+          if (last.size() + 3 <= maxb) last += "\xE2\x80\xA6";
+          else last = clip(last, maxb > 3 ? maxb - 3 : 0) + "\xE2\x80\xA6";
+        }
+      };
+      // ---- /text helpers -------------------------------------------------------
+
+      it.fill(id(c_bg));
+
+      if (id(ha_time).now().is_valid()) {
+        // strftime() takes the AA background BEFORE the alignment - the opposite order to
+        // print(), which puts it last. Getting this backwards is a compile error, not a visual one.
+        it.strftime(W - 10, H - 30, id(f20), id(c_faint), id(c_bg), TextAlign::TOP_RIGHT, "%H:%M",
+                    id(ha_time).now());
+      }
+
+      if (!id(g_ready)) {
+        it.print(10, 96, id(f16), id(c_faint), TextAlign::TOP_LEFT, "Waiting for the guide…");
+        return;
+      }
+
+      // Progress ticks forward locally between messages, so the bar moves like a clock.
+      float prog = id(g_progress);
+      if (id(g_playing) && id(g_duration) > 0) {
+        float elapsed = (millis() - id(g_t0)) / 1000.0f;
+        prog += elapsed / id(g_duration) * 100.0f;
+        if (prog > 100.0f) prog = 100.0f;
+      }
+      int mins_left = 0;
+      if (id(g_duration) > 0) {
+        mins_left = (int)(id(g_duration) * (100.0f - prog) / 100.0f / 60.0f + 0.5f);
+      }
+
+      // ---- header: channel left, number right ----
+      // 26 bytes, not 28: at 20 px Arimo an average glyph is ~10 px, so 26 chars starting at
+      // x=10 ends near x=270, leaving room for the right-aligned "CH 42" before x=310.
+      it.print(10, 6, id(f20), id(c_text), TextAlign::TOP_LEFT, clip(id(g_channel), 26).c_str(), id(c_bg));
+      if (id(g_number) >= 0) {
+        char num[16];
+        snprintf(num, sizeof(num), "CH %d", id(g_number));
+        it.print(W - 10, 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, num, id(c_bg));
+      }
+      it.line(0, 32, W - 1, 32, id(c_rule));
+
+      // ---- now playing: two wrapped lines at 20 px ----
+      // 26 bytes/line is the p95 glyph density for a 300 px line at 20 px, measured over the
+      // real guide: 89.8% of titles fit on one line, 10.2% need two, and only 6 of 1650 would
+      // ever want a third - which no longer fits once NEXT also takes two lines.
+      it.filled_circle(12, 44, 3, id(g_playing) ? id(c_accent) : id(c_faint));
+      it.print(21, 38, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NOW", id(c_bg));
+      std::string t1, t2;
+      wrap2(id(g_title), 26, t1, t2);
+      it.print(10, 54, id(f20), id(c_text), TextAlign::TOP_LEFT, t1.c_str(), id(c_bg));
+      if (!t2.empty()) {
+        it.print(10, 76, id(f20), id(c_text), TextAlign::TOP_LEFT, t2.c_str(), id(c_bg));
+      }
+
+      // ---- progress ----
+      const int bx = 10, by = 104, bw = W - 20, bh = 6;
+      it.filled_rectangle(bx, by, bw, bh, id(c_track));
+      it.filled_rectangle(bx, by, (int)(bw * prog / 100.0f + 0.5f), bh, id(c_accent));
+      if (id(g_duration) > 0) {
+        char left[32];
+        snprintf(left, sizeof(left), "%d min left", mins_left);
+        it.print(bx, by + 12, id(f12), id(c_dim), TextAlign::TOP_LEFT, left, id(c_bg));
+      }
+      {
+        char pct[8];
+        snprintf(pct, sizeof(pct), "%d%%", (int)(prog + 0.5f));
+        it.print(bx + bw, by + 12, id(f12), id(c_faint), TextAlign::TOP_RIGHT, pct, id(c_bg));
+      }
+
+      // ---- next up: two lines, same wrap as the title above ----
+      // Measured over the real guide at 300 px: at 16 px, 96.4% of titles fit on one line and
+      // 3.6% need two; none ever needed three. The second line lands at y=181 and still clears
+      // the clock at y=210 by 12 px.
+      it.line(10, 140, W - 10, 140, id(c_rule));
+      it.print(10, 148, id(f12), id(c_faint), TextAlign::TOP_LEFT, "NEXT", id(c_bg));
+      std::string n1, n2;
+      wrap2(id(g_next), 36, n1, n2);
+      if (!n1.empty()) {
+        it.print(10, 162, id(f16), id(c_dim), TextAlign::TOP_LEFT, n1.c_str(), id(c_bg));
+      }
+      if (!n2.empty()) {
+        it.print(10, 181, id(f16), id(c_dim), TextAlign::TOP_LEFT, n2.c_str(), id(c_bg));
+      }
+
+# Redraw once a second so the progress bar and the clock stay live.
+interval:
+  - interval: 1s
+    then:
+      - component.update: tft
