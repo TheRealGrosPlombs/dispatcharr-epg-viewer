@@ -34,11 +34,18 @@ It needs the same `DISPATCHARR_API_KEY` as remote play, because browsing reads
 `/api/vod/categories/` on your Dispatcharr. Posters are relayed through this server
 (`/api/vod/image?type=movie&id=…`) so a phone never has to reach a loopback or provider-CDN URL.
 
+The **Poster size** control in the catalogue sets how large a card may be, which is what fixes the
+grid: on a 2350 px desktop the Small default gives 15 per line (4-5 rows on screen), Large 8, Huge 6
+(about two rows) and Giant 5; a phone stays on small tiles because the CSS caps them at 102 px. The
+choice is remembered per device, and the poster is fetched at the size that screen really shows (a
+zoom of 2x of the tile), so a phone still asks for a 300 px file (~18 KB) while a zoomed desktop asks
+for 600 px (~55 KB); each size is cached separately, so switching back is instant.
+
 The poster proxy prefers Dispatcharr's `vodlogos/<id>/cache/` (a 600x900 portrait, the 2:3 shape of
 the cards) over `/vod/<type>/<id>/image/` (usually a 1280x720 backdrop that the cards would crop
-anyway), shrinks each poster once to a 300x450 JPEG (~18 KB instead of ~105 KB) with `sharp`, writes
-it to `<DATA_DIR>/posters/` and keeps the bytes in memory (LRU, 128 MB). So the resize costs one CPU
-blip the first time a poster is seen on that box and nothing afterwards, not even across restarts;
+anyway), shrinks each poster once to a JPEG of the requested width (`sharp`, quality 72), writes it to
+`<DATA_DIR>/posters/` and keeps the bytes in memory (LRU, 128 MB). So the resize costs one CPU blip the
+first time a size of a poster is seen on that box and nothing afterwards, not even across restarts;
 recent misses are remembered for ten minutes. Without `sharp` installed posters are passed through
 unshrunk, so the app still runs. Dispatcharr serves posters at roughly a dozen a second and has none
 at all for a good share of the catalogue: those cards show the title's initials instead of an empty

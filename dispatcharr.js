@@ -355,30 +355,33 @@ const imgMiss = new Map();       // key -> when we learned there is no poster
 const imgInflight = new Map();   // key -> promise, so parallel cards share one upstream fetch
 let imgCacheBytes = 0;
 
-// Posters are shrunk once and kept on disk: the cards are 134 px wide (~270 px on a 2x phone), so a
-// 600x900 / 1280x720 original is 4-10x the pixels anyone sees. Resizing to 300x450 at quality 72 takes
-// ~105 KB down to ~15 KB, a full page of 100 cards from ~10 MB to ~1.5 MB. The result is written to
-// <DATA_DIR>/posters/, so this work is done once per poster per box, not once per view or per restart.
-const POSTER_W = 300, POSTER_H = 450, POSTER_QUALITY = 72;
+// Posters are shrunk once and kept on disk. How big depends on the screen: the Poster size control
+// makes a desktop grid show 5-6 large cards instead of 16 small ones, and a large tile needs a large
+// source. The client asks for the width it needs in device pixels (`&w=`) and gets the nearest size
+// below kept per size, so a phone's 134 px tile still gets a ~20 KB file while a zoomed desktop gets
+// the sharp one. <DATA_DIR>/posters/ means the resize happens once per poster per box, not per view.
+const POSTER_WIDTHS = [200, 300, 450, 600, 750];
+const POSTER_QUALITY = 72;
 const POSTER_DIR = path.join(process.env.DATA_DIR || path.join(__dirname, 'data'), 'posters');
 let sharp = null;
 try { sharp = require('sharp'); }   // optional: without it posters are passed through untouched
 catch { /* keep sharp = null */ }
 
+const posterWidth = want => POSTER_WIDTHS.find(w => w >= (parseInt(want, 10) || 0)) || POSTER_WIDTHS[POSTER_WIDTHS.length - 1];
 const posterFile = key => path.join(POSTER_DIR, key.replace(/[^\w.-]+/g, '_') + '.jpg');
 
-async function shrinkPoster(body) {
+async function shrinkPoster(body, w) {
   if (!sharp) return body;
   try {
     // cover, not inside: the cards and the drawer are 2:3, so a 16:9 backdrop crop is done here once
     // instead of being re-cropped by the browser on every paint.
-    const out = await sharp(body).resize(POSTER_W, POSTER_H, { fit: 'cover', position: 'centre' })
+    const out = await sharp(body).resize(w, Math.round(w * 1.5), { fit: 'cover', position: 'centre', withoutEnlargement: true })
       .jpeg({ quality: POSTER_QUALITY, progressive: true, mozjpeg: true }).toBuffer();
     return out.length < body.length ? out : body;   // never make a file bigger
   } catch { return body; }                          // an odd format is still better than no poster
 }
 
-async function fetchPoster(t, vid, logoId) {
+async function fetchPoster(t, vid, logoId, w) {
   const tries = [];
   if (/^\d+$/.test(logoId)) tries.push(`${BASE}/api/vod/vodlogos/${logoId}/cache/`);
   if (/^\d+$/.test(vid)) tries.push(`${BASE}/api/vod/${VOD_IMAGE_PATH[t]}/${vid}/image/`);
@@ -393,17 +396,18 @@ async function fetchPoster(t, vid, logoId) {
       // A poster this big is a provider original: it is worth shrinking, not worth shipping, so the
       // limit only rejects things no poster could be (sharp turns a 5 MB original into ~15 KB).
       if (buf.length > 12 * 1024 * 1024) { last = 'poster too large'; continue; }
-      return { body: await shrinkPoster(buf), type: 'image/jpeg' };
+      return { body: await shrinkPoster(buf, w), type: 'image/jpeg' };
     } catch (e) { last = e.message; }
   }
   throw httpError(404, `No poster for this item${last ? ` (${last})` : ''}.`);
 }
 
-async function vodImage({ logoId = '', type = 'movie', id = '' } = {}) {
+async function vodImage({ logoId = '', type = 'movie', id = '', width = '' } = {}) {
   if (!configured()) throw httpError(503, 'Set DISPATCHARR_API_KEY (and DISPATCHARR_URL) on the viewer server to load posters.');
   const t = type === 'series' ? 'series' : 'movie';
+  const w = posterWidth(width);
   const vid = String(id || '').trim(), logo = String(logoId || '').trim();
-  const key = `${t}:${vid}:${logo}`;
+  const key = `${t}:${vid}:${logo}:${w}`;   // one cached file per size
 
   const hit = imgCache.get(key);
   if (hit) { imgCache.delete(key); imgCache.set(key, hit); return { body: hit.body, type: hit.type }; }
@@ -418,7 +422,7 @@ async function vodImage({ logoId = '', type = 'movie', id = '' } = {}) {
       const body = await fs.promises.readFile(file);
       return { body, type: 'image/jpeg' };
     } catch { /* not cached yet */ }
-    const img = await fetchPoster(t, vid, logo);
+    const img = await fetchPoster(t, vid, logo, w);
     // Fire and forget: the response should not wait for the disk.
     fs.promises.mkdir(POSTER_DIR, { recursive: true })
       .then(() => fs.promises.writeFile(file, img.body))

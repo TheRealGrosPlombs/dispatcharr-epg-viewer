@@ -120,6 +120,7 @@ async function handleVod(req, res, u) {
         logoId: q.get('logo') || '',
         type: q.get('type') === 'series' ? 'series' : 'movie',
         id: q.get('id') || '',
+        width: q.get('w') || '',
       });
       res.writeHead(200, { 'Content-Type': img.type, 'Content-Length': img.body.length,
                            // Posters never change for a given id/logo id, so let the browser keep them

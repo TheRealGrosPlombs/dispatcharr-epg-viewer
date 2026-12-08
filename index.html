@@ -95,20 +95,22 @@
   .tabs button.on { background:var(--accent); color:#fff; }
 
   /* ---------- VOD grid ---------- */
-  #vodgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(134px,1fr)); gap:12px; padding:12px; }
-  @media (max-width:600px) { #vodgrid { grid-template-columns:repeat(auto-fill,minmax(102px,1fr)); gap:8px; padding:8px; } }
+  /* --tile is the smallest a card may be; the cards stretch to fill the row. The Poster size control
+     raises it so a desktop shows 5-6 posters per line instead of 16, with the text scaled to match. */
+  #vodgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(var(--tile,134px),1fr)); gap:12px; padding:12px; }
+  @media (max-width:600px) { #vodgrid { grid-template-columns:repeat(auto-fill,minmax(min(var(--tile,134px),102px),1fr)); gap:8px; padding:8px; } }
   .card { cursor:pointer; min-width:0; }
   .card .poster { position:relative; aspect-ratio:2/3; background:#141821; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
   .card .poster img { width:100%; height:100%; object-fit:cover; display:block; }
   .card .poster .ph { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#2f3644; font-size:28px; }
   /* Dispatcharr has no poster for a good share of the catalogue: show the title's initials on the
      tile so that reads as "no poster", not as an image that failed to load. */
-  .card .poster.noposter .ph { color:#4d5875; font-size:15px; font-weight:700; letter-spacing:.06em; padding:0 8px; text-align:center; line-height:1.15; }
+  .card .poster.noposter .ph { color:#4d5875; font-size:var(--initfs,15px); font-weight:700; letter-spacing:.06em; padding:0 8px; text-align:center; line-height:1.15; }
   .card .poster .ty { position:absolute; top:4px; left:4px; background:rgba(0,0,0,.72); border:1px solid var(--line); color:var(--text);
-                      font-size:9px; letter-spacing:.05em; text-transform:uppercase; padding:1px 5px; border-radius:4px; }
+                      font-size:var(--tyfs,9px); letter-spacing:.05em; text-transform:uppercase; padding:1px 5px; border-radius:4px; }
   .card:hover .poster, .card:focus .poster { border-color:var(--accent); }
-  .card .nm { font-size:12px; font-weight:600; margin-top:5px; line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-  .card .mt { color:var(--dim); font-size:11px; }
+  .card .nm { font-size:var(--nmfs,12px); font-weight:600; margin-top:5px; line-height:1.25; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .card .mt { color:var(--dim); font-size:var(--mtfs,11px); }
 
   /* ---------- VOD drawer ---------- */
   #sheet .vhead { display:flex; gap:12px; }
@@ -172,6 +174,10 @@
   </div>
   <div class="row-ui hidden" id="vodRow">
     <select id="vodCat" title="Category"><option value="">All categories</option></select>
+    <select id="vodSize" title="Poster size on this screen">
+      <option value="134">Small posters</option><option value="190">Medium posters</option>
+      <option value="260">Large posters</option><option value="340">Huge posters</option><option value="420">Giant posters</option>
+    </select>
     <label class="chk"><input type="checkbox" id="vodDeep" title="Also match plot descriptions and genres (slower)"> Match descriptions</label>
   </div>
   <div class="row-ui"><span id="status">Open ⚙ Source, enter your Dispatcharr EPG URL and press Load.</span></div>
@@ -197,7 +203,7 @@ let mode = 'guide';
 let guideSearch = '';   // the guide's own search text, kept apart from the catalogue's
 const inVod = () => mode === 'movie' || mode === 'series';
 const vodNoun = () => (mode === 'series' ? 'shows' : 'movies');
-const vod = { type: 'movie', cat: '', catLabel: '', search: '', deep: false,
+const vod = { type: 'movie', cat: '', catLabel: '', search: '', deep: false, tile: 134,
               page: 1, items: [], count: 0, hasMore: true, loading: false, req: 0, cats: null };
 let vodShown = 0;
 
@@ -533,12 +539,46 @@ function posterInitials(name) {
   return words.slice(0, 2).map(w => w[0].toUpperCase()).join('') || '🎞';
 }
 
-function vodCard(it, i) {
+// Tile size is the reader's choice (the Poster size control), so the text scales with the card and
+// the poster is requested at the size this screen actually shows: a 134 px tile on a 2x phone asks
+// for 300 px, a 380 px desktop tile asks for 750 px. Without this the zoomed grid would upscale a
+// thumbnail and look soft.
+const VOD_TILES = [134, 190, 260, 340, 420];
+const POSTER_STEPS = [200, 300, 450, 600, 750];
+
+function applyVodTile() {
+  const t = VOD_TILES.includes(vod.tile) ? vod.tile : 134;
+  vod.tile = t;
+  const root = document.documentElement.style;
+  root.setProperty('--tile', t + 'px');
+  root.setProperty('--nmfs', Math.round(Math.min(20, 12 + (t - 134) * 0.016)) + 'px');
+  root.setProperty('--mtfs', Math.round(Math.min(18, 11 + (t - 134) * 0.014)) + 'px');
+  root.setProperty('--tyfs', Math.round(Math.min(14, 9 + (t - 134) * 0.01)) + 'px');
+  root.setProperty('--initfs', Math.round(Math.min(34, 15 + (t - 134) * 0.05)) + 'px');
+  $('vodSize').value = String(t);
+}
+
+// Card width this grid will really produce, times the device pixel ratio (capped: 3x sources are not
+// worth the bytes), rounded up to the nearest size the server keeps on disk.
+function posterWidth() {
+  const narrow = view.clientWidth <= 600;   // the CSS caps tiles at 102px on small screens
+  const tile = narrow ? Math.min(vod.tile, 102) : vod.tile;
+  const pad = narrow ? 16 : 24;
+  const gap = narrow ? 8 : 12;
+  const avail = Math.max(120, view.clientWidth - pad);
+  const cols = Math.max(1, Math.floor((avail + gap) / (tile + gap)));
+  const cardW = (avail - (cols - 1) * gap) / cols;
+  const need = Math.round(cardW * Math.min(window.devicePixelRatio || 1, 2));
+  return POSTER_STEPS.find(w => w >= need) || POSTER_STEPS[POSTER_STEPS.length - 1];
+}
+
+function vodCard(it, i, w) {
   const d = document.createElement('div');
   d.className = 'card';
   d.dataset.i = i;
+  const src = it.poster ? esc(it.poster + '&w=' + w) : '';
   d.innerHTML = `<div class="poster${it.poster ? '' : ' noposter'}"><div class="ph">${esc(posterInitials(it.name))}</div>` +
-    (it.poster ? `<img loading="lazy" decoding="async" src="${esc(it.poster)}" alt="" onerror="this.parentNode.classList.add('noposter'); this.remove()">` : '') +
+    (it.poster ? `<img loading="lazy" decoding="async" src="${src}" alt="" onerror="this.parentNode.classList.add('noposter'); this.remove()">` : '') +
     `<span class="ty">${it.type === 'series' ? 'Show' : 'Movie'}</span></div>` +
     `<div class="nm">${esc(it.name || '(untitled)')}</div>` +
     `<div class="mt">${esc([it.year, it.rating].filter(Boolean).join(' · '))}</div>`;
@@ -555,7 +595,8 @@ function renderVod(reset) {
   }
   const grid = $('vodgrid');
   const frag = document.createDocumentFragment();
-  for (let i = vodShown; i < vod.items.length; i++) frag.appendChild(vodCard(vod.items[i], i));
+  const w = posterWidth();   // one bucket for this screen, so every card asks for the same size
+  for (let i = vodShown; i < vod.items.length; i++) frag.appendChild(vodCard(vod.items[i], i, w));
   grid.appendChild(frag);
   vodShown = vod.items.length;
   $('vodend').innerHTML = vod.items.length
@@ -599,7 +640,7 @@ async function openVodDrawer(it) {
       <button class="secondary" id="closeSheet">Close</button></div>
     <div class="vbody">
     <div class="vhead">
-      <div class="poster">${it.poster ? `<img decoding="async" src="${esc(it.poster)}" alt="" onerror="this.remove()">` : ''}</div>
+      <div class="poster">${it.poster ? `<img decoding="async" src="${esc(it.poster + '&w=200')}" alt="" onerror="this.remove()">` : ''}</div>
       <div class="grow">
         <h3>${esc(it.name || '(untitled)')}</h3>
         <div class="meta">${vodMeta(it)}</div>
@@ -761,6 +802,14 @@ vodCatSel.onchange = () => {
   vodFetch(true);
 };
 $('vodDeep').onchange = () => { vod.deep = $('vodDeep').checked; vodFetch(true); };
+$('vodSize').onchange = () => {
+  vod.tile = parseInt($('vodSize').value, 10) || 134;
+  try { localStorage.setItem('vodTile', String(vod.tile)); } catch {}
+  applyVodTile();
+  // Rebuild the grid from what we already have (no new list request) so the posters are re-asked at
+  // the size this zoom level shows.
+  if (inVod() && vod.items.length) { vodShown = 0; renderVod(true); }
+};
 
 /* ---------- remote play (AerioTV boxes) ---------- */
 let tvList = [], playEnabled = false;
@@ -856,6 +905,9 @@ setInterval(() => { if (!$('sheet').classList.contains('open')) refreshTvs(); },
   let saved = ''; try { saved = localStorage.getItem('epgUrl') || ''; } catch {}
   let def = ''; try { def = (await (await fetch('/api/config')).json()).defaultUrl; } catch {}
   $('url').value = saved || def;
+  // Poster size is remembered per device: a phone keeps small tiles, a desktop can zoom in.
+  try { vod.tile = parseInt(localStorage.getItem('vodTile'), 10) || 134; } catch {}
+  applyVodTile();
   // ?mode=guide|movie|series opens straight into one tab and skips loading the guide when it is not
   // shown (a large guide takes a few seconds to parse, which nobody wants to wait for on the way to
   // the catalogue). Old links and saved settings said ?mode=vod, which now means the Movies tab.
