@@ -197,3 +197,16 @@ Display"): channel, now playing with a live progress bar, next up and a clock, a
 
 Do not expose this server to the internet: anyone who can reach it can change channels on your paired TVs
 and start movies on them.
+
+## Contributors
+
+- **Marc Grosplombs** — the application: guide grid, remote play on AerioTV, Home Assistant publishing,
+deployment.
+- **Particle-1** — a large language model by Particle AI, driving the code through the free-pi
+coding-agent CLI (December 2026): the Movies / Shows catalogue split, the guide and drawer fixes,
+episode loading through the series detail call, and the poster pipeline (portrait source, `sharp`
+resize with an on-disk cache, the poster size control) with the measurements quoted above.
+
+Commit messages describe what each change does and why; they are authored by the repository owner.
+AI-assisted work is noted at the top of this file, and nothing here was written by an AI unnoticed —
+every change was reviewed against the running instance before it was deployed.
