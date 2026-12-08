@@ -116,6 +116,15 @@
   .chips { display:flex; gap:6px; flex-wrap:wrap; margin:6px 0 10px; }
   .chip { background:#1b2130; border:1px solid var(--line); border-radius:999px; padding:2px 8px; font-size:11px; color:var(--dim); }
   .season { margin:12px 0 4px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+  /* VOD drawer: the title + Close bar is a fixed pane and only the body scrolls, so Close stays
+     reachable however long the episode list is. */
+  #sheet .box.vod { padding:0; display:flex; flex-direction:column; overflow:hidden; }
+  #sheet .box.vod .vtop { flex:none; display:flex; align-items:center; gap:10px; background:var(--panel);
+                          padding:8px 16px; border-bottom:1px solid var(--line); }
+  #sheet .box.vod .vtop .vt-t { flex:1; min-width:0; font-size:13px; font-weight:600; color:var(--dim);
+                                white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #sheet .box.vod .vtop button { flex:none; padding:6px 12px; font-size:13px; }
+  #sheet .box.vod .vbody { flex:1; min-height:0; overflow:auto; padding:16px 18px; }
   .ep { display:flex; gap:8px; align-items:center; border-top:1px solid var(--line); padding:7px 0; }
   .ep .n { color:var(--dim); font-size:12px; width:2.4em; flex:none; }
   .ep .t { flex:1; font-size:13px; min-width:0; }
@@ -376,6 +385,7 @@ function goTo(chId, prog) {
 
 /* ---------- detail sheet ---------- */
 function openSheet(p) {
+  $('sheetBox').classList.remove('vod');   // guide sheets use the plain padded box, not the pane layout
   $('sheetBox').innerHTML = `<div class="meta"><b>${esc(p.ch.name)}</b> · ${fmtDay(p.start)} ${fmtTime(p.start)} – ${fmtTime(p.stop)}${p.cat ? ' · ' + esc(p.cat) : ''}</div>
     <h3>${esc(p.title || '(no title)')}</h3>${p.sub ? `<div class="sub">${esc(p.sub)}</div>` : ''}
     <p>${p.desc ? esc(p.desc) : '<span class="meta">No description.</span>'}</p>
@@ -573,7 +583,12 @@ const vodMeta = it => [it.year, it.type === 'series' ? 'Series' : 'Movie', it.ra
 
 async function openVodDrawer(it) {
   if (!it) return;
-  $('sheetBox').innerHTML = `<div class="vhead">
+  const box = $('sheetBox');
+  box.classList.add('vod');
+  box.innerHTML = `<div class="vtop"><span class="vt-t">${esc(it.name || '')}</span>
+      <button class="secondary" id="closeSheet">Close</button></div>
+    <div class="vbody">
+    <div class="vhead">
       <div class="poster">${it.poster ? `<img src="${esc(it.poster)}" alt="" onerror="this.remove()">` : ''}</div>
       <div class="grow">
         <h3>${esc(it.name || '(untitled)')}</h3>
@@ -583,8 +598,7 @@ async function openVodDrawer(it) {
         <button class="secondary" id="vodLink" title="Deep link for a phone that has AerioTV installed">Copy link</button>
       </div></div>
     <p>${it.description ? esc(it.description) : '<span class="meta">No description.</span>'}</p>
-    <div id="vodEps"></div>
-    <div style="margin-top:12px"><button class="secondary" id="closeSheet">Close</button></div>`;
+    <div id="vodEps"></div></div>`;
   $('sheet').classList.add('open');
   $('closeSheet').onclick = closeSheet;
 
@@ -624,7 +638,7 @@ async function loadVodExtra(it) {
   } catch { /* optional detail: ignore */ }
 }
 
-async function loadEpisodes(it) {
+async function loadEpisodes(it, attempt = 1) {
   const box = $('vodEps');
   if (!box) return;
   box.innerHTML = '<div class="spin">Loading episodes…</div>';
@@ -633,7 +647,22 @@ async function loadEpisodes(it) {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
     const eps = j.episodes || [];
-    if (!eps.length) { box.innerHTML = '<div class="spin">No episodes listed for this show.</div>'; return; }
+    // Dispatcharr fills a show's episode list in the background the first time that show is opened,
+    // so an empty answer means "not yet" more often than "none": look again a couple of times.
+    const RETRY_MS = [1500, 5000];
+    if (!eps.length && attempt <= RETRY_MS.length) {
+      box.innerHTML = '<div class="spin">Looking for episodes…</div>';
+      await new Promise(done => setTimeout(done, RETRY_MS[attempt - 1]));
+      if (box === $('vodEps')) return loadEpisodes(it, attempt + 1);
+      return;
+    }
+    if (!eps.length) {
+      box.innerHTML = '<div class="spin">No episodes listed for this show yet.<br>' +
+        '<span class="meta">Dispatcharr may still be fetching them from the provider.</span></div>' +
+        '<div style="text-align:center;margin-bottom:12px"><button class="secondary" id="epsRetry">Check again</button></div>';
+      $('epsRetry').onclick = () => loadEpisodes(it);
+      return;
+    }
     let season = null, html = '';
     for (const e of eps) {
       const s = e.season === null ? 0 : e.season;
@@ -777,6 +806,7 @@ function tvDialogHtml(msg) {
 }
 async function openTvDialog(msg) {
   await refreshTvs();
+  $('sheetBox').classList.remove('vod');
   $('sheetBox').innerHTML = tvDialogHtml(msg);
   $('sheet').classList.add('open');
   $('closeSheet').onclick = closeSheet;

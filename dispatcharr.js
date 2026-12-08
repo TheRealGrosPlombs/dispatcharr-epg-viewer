@@ -256,12 +256,28 @@ async function vodCategories() {
   return rows;
 }
 
-// Every page of one series' episodes, oldest-first as Dispatcharr returns them.
+// Every page of one series' episodes, oldest-first as Dispatcharr returns them. Dispatcharr only
+// learns a series' episodes from that series' provider detail, so a show opened for the first time
+// answers /episodes/ with an empty list until something asks for the detail; the drawer then said
+// "no episodes" and the same show listed them the next time. So on an empty list: ask for the
+// detail (in the background - a slow provider must not hold this response) and read the list again.
+// The background ask is throttled per series, so the drawer's retries do not re-trigger it.
+const ensureAt = new Map();            // series id -> when we last asked Dispatcharr for its detail
+const ENSURE_EVERY = 10 * 60 * 1000;
 async function vodEpisodes(seriesId) {
   if (!configured()) throw httpError(503, 'Set DISPATCHARR_API_KEY (and DISPATCHARR_URL) on the viewer server to browse VOD.');
   const id = String(seriesId || '').trim();
   if (!/^\d+$/.test(id)) throw httpError(400, 'Invalid series id.');
-  const rows = await getAll(`/api/vod/episodes/?series=${encodeURIComponent(id)}`);
+  const path = `/api/vod/episodes/?series=${encodeURIComponent(id)}`;
+  let rows = await getAll(path);
+  if (!rows.length) {
+    if (Date.now() - (ensureAt.get(id) || 0) > ENSURE_EVERY) {
+      ensureAt.set(id, Date.now());
+      // A generous timeout: this fills Dispatcharr's episode table, it is not a request the UI waits on.
+      providerInfo('series', id, 20000).catch(() => {});
+    }
+    rows = await getAll(path);
+  }
   return rows.map(e => ({
     id: e.id,
     uuid: e.uuid || '',
@@ -292,17 +308,26 @@ function pickProviderInfo(raw) {
   return Object.keys(out).length ? out : null;
 }
 
+// Provider detail, straight from Dispatcharr, one in-flight request per item: the drawer asks for the
+// detail and for the episode list at the same time, and both need this same provider call.
+const detailInflight = new Map();
+function providerInfo(t, vid, timeoutMs = 8000) {
+  const key = `${t}:${vid}`;
+  if (detailInflight.has(key)) return detailInflight.get(key);
+  const p = request(`${BASE}/api/vod/${VOD_IMAGE_PATH[t]}/${vid}/provider-info/`, { timeoutMs })
+    .then(raw => pickProviderInfo(raw && raw.data && typeof raw.data === 'object' ? raw.data : raw))
+    .catch(() => null)
+    .finally(() => detailInflight.delete(key));
+  detailInflight.set(key, p);
+  return p;
+}
+
 async function vodItem(type, id) {
   if (!configured()) throw httpError(503, 'Set DISPATCHARR_API_KEY (and DISPATCHARR_URL) on the viewer server to browse VOD.');
   const t = type === 'series' ? 'series' : 'movie';
   const vid = String(id || '').trim();
   if (!/^\d+$/.test(vid)) throw httpError(400, 'Invalid item id.');
-  let info = null;
-  try {
-    const raw = await request(`${BASE}/api/vod/${VOD_IMAGE_PATH[t]}/${vid}/provider-info/`, { timeoutMs: 8000 });
-    info = pickProviderInfo(raw && raw.data && typeof raw.data === 'object' ? raw.data : raw);
-  } catch { /* optional: no key in this path, a slow provider, or the endpoint is missing */ }
-  return { type: t, id: Number(vid), providerInfo: info };
+  return { type: t, id: Number(vid), providerInfo: await providerInfo(t, vid) };
 }
 
 // Poster bytes, streamed through this server so a phone never has to reach a loopback or CDN URL.
