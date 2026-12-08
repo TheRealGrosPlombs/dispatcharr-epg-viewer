@@ -334,12 +334,28 @@ async function vodItem(type, id) {
 // The paths are built here (never taken from the client), so this cannot become an open proxy.
 // `/api/vod/<movies|series>/<id>/image/` is the real endpoint (a missing trailing slash 404s), and
 // the cached logo id is the fallback for items without a provider image.
-async function vodImage({ logoId = '', type = 'movie', id = '' } = {}) {
-  if (!configured()) throw httpError(503, 'Set DISPATCHARR_API_KEY (and DISPATCHARR_URL) on the viewer server to load posters.');
-  const t = type === 'series' ? 'series' : 'movie';
+// Posters, streamed through this server so a phone never has to reach a loopback or CDN URL. The paths
+// are built here (never taken from the client), so this cannot become an open proxy.
+//
+// Which upstream wins matters: `/api/vod/<type>/<id>/image/` is usually a 1280x720 backdrop, while
+// `/api/vod/vodlogos/<logoId>/cache/` is a 600x900 portrait poster. The cards are 2:3, so the portrait
+// one is the right picture (a 16:9 backdrop gets cropped to a third of its width), it is smaller for
+// series, and it exists for items whose item image 404s. So try the logo cache first, item image second.
+//
+// Bytes are kept in memory: a page of 100 posters is ~11 MB, Dispatcharr serves them at ~12 a second,
+// and scrolling back or opening the page again used to pay for every one of them again. Misses are
+// remembered for a few minutes so a show without a poster is not re-asked on every scroll.
+const IMG_CACHE_BYTES = 128 * 1024 * 1024;
+const IMG_MISS_MS = 10 * 60 * 1000;
+const imgCache = new Map();      // key -> { body, type }  (Map order = LRU order)
+const imgMiss = new Map();       // key -> when we learned there is no poster
+const imgInflight = new Map();   // key -> promise, so parallel cards share one upstream fetch
+let imgCacheBytes = 0;
+
+async function fetchPoster(t, vid, logoId) {
   const tries = [];
-  if (/^\d+$/.test(String(id))) tries.push(`${BASE}/api/vod/${VOD_IMAGE_PATH[t]}/${id}/image/`);
-  if (/^\d+$/.test(String(logoId))) tries.push(`${BASE}/api/vod/vodlogos/${logoId}/cache/`);
+  if (/^\d+$/.test(logoId)) tries.push(`${BASE}/api/vod/vodlogos/${logoId}/cache/`);
+  if (/^\d+$/.test(vid)) tries.push(`${BASE}/api/vod/${VOD_IMAGE_PATH[t]}/${vid}/image/`);
   if (!tries.length) throw httpError(400, 'Invalid item id.');
   let last = '';
   for (const url of tries) {
@@ -348,11 +364,45 @@ async function vodImage({ logoId = '', type = 'movie', id = '' } = {}) {
       const ct = r.headers.get('content-type') || '';
       if (!ct.startsWith('image/')) { last = `HTTP ${r.status} ${ct}`; continue; }
       const buf = Buffer.from(await r.arrayBuffer());
-      if (buf.length > 8 * 1024 * 1024) { last = 'poster too large'; continue; }
+      // A poster this big is a provider original, not a thumbnail: 5 MB to fill a 134 px tile is not
+      // worth it on a phone, so treat it as no poster instead (2 of 100 items on a busy page).
+      if (buf.length > 2 * 1024 * 1024) { last = 'poster too large'; continue; }
       return { body: buf, type: ct };
     } catch (e) { last = e.message; }
   }
   throw httpError(404, `No poster for this item${last ? ` (${last})` : ''}.`);
+}
+
+async function vodImage({ logoId = '', type = 'movie', id = '' } = {}) {
+  if (!configured()) throw httpError(503, 'Set DISPATCHARR_API_KEY (and DISPATCHARR_URL) on the viewer server to load posters.');
+  const t = type === 'series' ? 'series' : 'movie';
+  const vid = String(id || '').trim(), logo = String(logoId || '').trim();
+  const key = `${t}:${vid}:${logo}`;
+
+  const hit = imgCache.get(key);
+  if (hit) { imgCache.delete(key); imgCache.set(key, hit); return { body: hit.body, type: hit.type }; }
+  const missed = imgMiss.get(key);
+  if (missed && Date.now() - missed < IMG_MISS_MS) throw httpError(404, 'No poster for this item.');
+  if (imgInflight.has(key)) return imgInflight.get(key);
+
+  const p = fetchPoster(t, vid, logo).then(img => {
+    imgCache.set(key, img);
+    imgCacheBytes += img.body.length;
+    while (imgCacheBytes > IMG_CACHE_BYTES && imgCache.size > 1) {
+      const [oldKey, old] = imgCache.entries().next().value;
+      imgCache.delete(oldKey);
+      imgCacheBytes -= old.body.length;
+    }
+    return img;
+  }).catch(e => {
+    if (e.status === 404) {
+      if (imgMiss.size > 5000) imgMiss.delete(imgMiss.keys().next().value);
+      imgMiss.set(key, Date.now());
+    }
+    throw e;
+  }).finally(() => imgInflight.delete(key));
+  imgInflight.set(key, p);
+  return p;
 }
 
 module.exports = {

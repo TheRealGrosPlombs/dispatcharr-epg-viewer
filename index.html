@@ -101,6 +101,9 @@
   .card .poster { position:relative; aspect-ratio:2/3; background:#141821; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
   .card .poster img { width:100%; height:100%; object-fit:cover; display:block; }
   .card .poster .ph { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#2f3644; font-size:28px; }
+  /* Dispatcharr has no poster for a good share of the catalogue: show the title's initials on the
+     tile so that reads as "no poster", not as an image that failed to load. */
+  .card .poster.noposter .ph { color:#4d5875; font-size:15px; font-weight:700; letter-spacing:.06em; padding:0 8px; text-align:center; line-height:1.15; }
   .card .poster .ty { position:absolute; top:4px; left:4px; background:rgba(0,0,0,.72); border:1px solid var(--line); color:var(--text);
                       font-size:9px; letter-spacing:.05em; text-transform:uppercase; padding:1px 5px; border-radius:4px; }
   .card:hover .poster, .card:focus .poster { border-color:var(--accent); }
@@ -523,12 +526,19 @@ async function vodFetch(reset) {
   }
 }
 
+// Two letters from the title, for cards Dispatcharr has no poster for (and until an image arrives).
+function posterInitials(name) {
+  const bare = String(name || '').replace(/^\s*[^-\u2013]{0,14}?[-\u2013]\s+/, '');   // drop a "A+ - " style prefix
+  const words = bare.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return words.slice(0, 2).map(w => w[0].toUpperCase()).join('') || '🎞';
+}
+
 function vodCard(it, i) {
   const d = document.createElement('div');
   d.className = 'card';
   d.dataset.i = i;
-  d.innerHTML = `<div class="poster"><div class="ph">🎞</div>` +
-    (it.poster ? `<img loading="lazy" src="${esc(it.poster)}" alt="" onerror="this.remove()">` : '') +
+  d.innerHTML = `<div class="poster${it.poster ? '' : ' noposter'}"><div class="ph">${esc(posterInitials(it.name))}</div>` +
+    (it.poster ? `<img loading="lazy" decoding="async" src="${esc(it.poster)}" alt="" onerror="this.parentNode.classList.add('noposter'); this.remove()">` : '') +
     `<span class="ty">${it.type === 'series' ? 'Show' : 'Movie'}</span></div>` +
     `<div class="nm">${esc(it.name || '(untitled)')}</div>` +
     `<div class="mt">${esc([it.year, it.rating].filter(Boolean).join(' · '))}</div>`;
@@ -589,7 +599,7 @@ async function openVodDrawer(it) {
       <button class="secondary" id="closeSheet">Close</button></div>
     <div class="vbody">
     <div class="vhead">
-      <div class="poster">${it.poster ? `<img src="${esc(it.poster)}" alt="" onerror="this.remove()">` : ''}</div>
+      <div class="poster">${it.poster ? `<img decoding="async" src="${esc(it.poster)}" alt="" onerror="this.remove()">` : ''}</div>
       <div class="grow">
         <h3>${esc(it.name || '(untitled)')}</h3>
         <div class="meta">${vodMeta(it)}</div>

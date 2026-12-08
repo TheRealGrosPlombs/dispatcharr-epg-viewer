@@ -122,7 +122,9 @@ async function handleVod(req, res, u) {
         id: q.get('id') || '',
       });
       res.writeHead(200, { 'Content-Type': img.type, 'Content-Length': img.body.length,
-                           'Cache-Control': 'private, max-age=86400' });
+                           // Posters never change for a given id/logo id, so let the browser keep them
+                           // for a week: a reload or a scroll back over the grid then costs nothing.
+                           'Cache-Control': 'private, max-age=604800' });
       return res.end(img.body);
     }
 
