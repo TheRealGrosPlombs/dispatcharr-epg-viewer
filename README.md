@@ -1,5 +1,7 @@
 # Dispatcharr EPG Viewer
 
+> **AI-assisted:** The recent additions to this project, including parts of this README, were produced with the help of an AI coding assistant.
+
 A small browser-based viewer for the XMLTV guide that [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr) outputs (e.g. `http://192.168.0.154:9191/output/epg`).
 
 - Classic dark EPG grid: channels down the left, time across the top, programs as cells (title + description) sized by duration
