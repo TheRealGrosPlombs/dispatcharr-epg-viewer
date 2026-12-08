@@ -182,6 +182,7 @@ const PAGE = 100;
 
 /* guide, movies or series — the catalogue is two tabs, so a search never leaks across the types */
 let mode = 'guide';
+let guideSearch = '';   // the guide's own search text, kept apart from the catalogue's
 const inVod = () => mode === 'movie' || mode === 'series';
 const vodNoun = () => (mode === 'series' ? 'shows' : 'movies');
 const vod = { type: 'movie', cat: '', catLabel: '', search: '', deep: false,
@@ -673,11 +674,15 @@ async function playVodOn(target, btn) {
 
 /* ---------- switching between the guide and the two catalogue tabs ---------- */
 function setMode(next) {
+  // The search box is shared, but its text means different things on each side: a movie title in it
+  // turns the guide into a list of unrelated programme descriptions (and hides the channel grid),
+  // and a channel name filters the catalogue to nothing. So each side keeps its own term.
+  if (inVod()) vod.search = $('q').value.trim(); else guideSearch = $('q').value.trim();
   mode = next === 'movie' || next === 'series' ? next : 'guide';
   // Each tab is pinned to one content type, so a search can only return that type's titles.
   vod.type = mode;
   vod.cat = ''; vod.catLabel = '';
-  vod.search = $('q').value.trim();   // keep whatever is typed in the box across tabs
+  $('q').value = inVod() ? vod.search : guideSearch;
   try { localStorage.setItem('viewMode', mode); } catch {}
   for (const b of document.querySelectorAll('#modeTabs button')) b.classList.toggle('on', b.dataset.mode === mode);
   $('vodRow').classList.toggle('hidden', !inVod());
@@ -692,8 +697,20 @@ function setMode(next) {
     vodFetch(true);
   } else {
     $('q').disabled = !channels.size;
-    if (channels.size) render();
-    else view.innerHTML = '';
+    if (channels.size) {
+      render();
+      // render() never writes the status line, so without this the catalogue's "N movies matching …"
+      // would still be sitting there while the guide is on screen.
+      setStatus(`${channels.size} channels, ${progs.length.toLocaleString()} programs.`);
+    }
+    // The guide is only fetched when the page opens on the guide tab, so coming back from a
+    // catalogue tab (or a ?mode=movie link) has to load it now instead of showing an empty page.
+    else if ($('url').value.trim()) load();
+    else {
+      view.innerHTML = '';
+      $('srcRow').classList.remove('hidden');
+      setStatus('Open ⚙ Source, enter your Dispatcharr EPG URL and press Load.');
+    }
   }
 }
 

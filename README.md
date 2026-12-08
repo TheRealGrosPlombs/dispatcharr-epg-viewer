@@ -21,6 +21,10 @@ poster grid, search, category filter, a detail drawer per title, and a season/ep
 The two tabs are separate on purpose: **Movies** lists and searches `/api/vod/movies/` only and
 **Shows** does the same with `/api/vod/series/`, so a search never mixes the two, and the category
 drop-down only offers that type's categories.
+The search box keeps a separate text per side: a movie title typed in **Movies** does not follow you back to
+the guide (where it would have turned the channel grid into a list of unrelated programme matches), and a
+channel search does not filter the catalogue. Pressing **Guide** after a `?mode=movie` / `?mode=series`
+session loads the guide then and there, so the tab is never blank.
 Everything you press **▶** on is played **on the AerioTV box**, not in the browser: Dispatcharr VOD is
 normally MKV behind a one-time 301 session URL, which browsers cannot play reliably. A remux or
 transcode proxy would be a different, much bigger project.
